@@ -898,7 +898,7 @@ async fn ensure_identity(path: &Path) -> anyhow::Result<Vec<Box<dyn age::Recipie
         "Generating a new age identity to encrypt the mnemonic at {}",
         path.display()
     );
-    let identity = age::x25519::Identity::generate();
+    let identity = keys::generate_identity();
     let recipient = identity.to_public();
 
     if let Some(parent) = path.parent() {

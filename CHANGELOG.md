@@ -9,9 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ### Security
 - `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650 and -0659).
-- `RUSTSEC-2026-0620` (`curve25519-dalek` 4.1.3) is accepted with a documented exception. Only
-  its AVX-512 backend is affected, which 4.x builds only on nightly Rust, and zecd builds on
-  stable. It comes in through `age` 0.12, and moving to `age` 0.13 removes it.
+- `age` 0.13, which moves to `curve25519-dalek` 5.1 and `p256` 0.14. That fixes
+  RUSTSEC-2026-0620 and RUSTSEC-2026-0387, so their exceptions are gone. Neither affected zecd.
+  `keys.toml` is written and read exactly as before, and files from earlier releases still
+  decrypt.
 
 ## [0.12.0-rc2] - 2026-12-11
 

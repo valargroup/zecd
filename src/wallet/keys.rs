@@ -154,6 +154,14 @@ pub fn check_identity_file_permissions(identity_path: &Path) -> anyhow::Result<(
     Ok(())
 }
 
+/// Generates the age identity `zecd init` wraps a new wallet's mnemonic to. It is X25519, which
+/// age 0.13 deprecates in favour of `age::pq`, but zecd releases on age 0.12 cannot parse a pq
+/// identity, so switching would strand a new wallet on a rollback.
+#[allow(deprecated)]
+pub(crate) fn generate_identity() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
 /// Load age identities from a file and decrypt the wallet's stored seed.
 pub fn decrypt_seed_with_identity(
     store: &WalletStore,
@@ -280,7 +288,7 @@ mod tests {
     fn decrypt_seed_with_identity_reads_identity_file() {
         let dir = tempfile::tempdir().unwrap();
         let kp = crate::wallet::store::keys_path(dir.path());
-        let identity = age::x25519::Identity::generate();
+        let identity = generate_identity();
         let recipient = identity.to_public();
         let mnemonic = <Mnemonic<English>>::from_phrase(PHRASE).unwrap();
         WalletStore::init_with_mnemonic(
@@ -339,7 +347,7 @@ mod tests {
     fn path_based_key_seams_agree_with_the_store() {
         let dir = tempfile::tempdir().unwrap();
         let kp = crate::wallet::store::keys_path(dir.path());
-        let identity = age::x25519::Identity::generate();
+        let identity = generate_identity();
         let recipient = identity.to_public();
         let mnemonic = <Mnemonic<English>>::from_phrase(PHRASE).unwrap();
         const PIN: &str = "uviewtest1keystestplaceholder";
@@ -374,6 +382,49 @@ mod tests {
 
         // The pin is the one `init` recorded - the account the daemon verifies against.
         assert_eq!(pinned_ufvk(&kp).unwrap().as_deref(), Some(PIN));
+    }
+
+    /// Files written on age 0.12 (zecd up to 0.12.0-rc2) must keep decrypting as age moves on,
+    /// in both custody models. `testdata/age-0.12/` holds what zecd's `init` path wrote on age
+    /// 0.12.1 (`ensure_identity`, then `init_with_mnemonic` or `init_with_passphrase`) for
+    /// `PHRASE`. The identity in it is test-only.
+    #[test]
+    fn keys_toml_from_age_0_12_still_decrypts() {
+        let expected = <Mnemonic<English>>::from_phrase(PHRASE)
+            .unwrap()
+            .to_seed("");
+        let dir = tempfile::tempdir().unwrap();
+        let kp = crate::wallet::store::keys_path(dir.path());
+
+        // Identity-file model (an X25519 stanza), through the auto-unlock seam.
+        std::fs::write(&kp, include_str!("testdata/age-0.12/keys-identity.toml")).unwrap();
+        let id_path = dir.path().join("identity.txt");
+        std::fs::write(
+            &id_path,
+            include_str!("testdata/age-0.12/test-identity.txt"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&id_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let seed = seed_with_identity(&kp, &id_path)
+            .unwrap()
+            .expect("the wallet has a stored mnemonic");
+        assert_eq!(seed.expose_secret().as_slice(), &expected[..]);
+
+        // Passphrase model (an scrypt stanza).
+        std::fs::write(&kp, include_str!("testdata/age-0.12/keys-passphrase.toml")).unwrap();
+        let st = WalletStore::read(&kp).unwrap();
+        assert!(st.is_encrypted());
+        let passphrase =
+            crate::wallet::store::Passphrase::from("correct horse battery".to_string());
+        let seed = st
+            .decrypt_seed_with_passphrase(passphrase)
+            .unwrap()
+            .expect("the wallet has a stored mnemonic");
+        assert_eq!(seed.expose_secret().as_slice(), &expected[..]);
     }
 
     /// The permission gate: owner-only modes load, any group/other access bit refuses.

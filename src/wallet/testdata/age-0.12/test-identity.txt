@@ -1,0 +1,3 @@
+# zecd age identity (KEEP SECRET)
+# public key: age1al22j940p27lw23kgtjenehvhga7tvvskuqqf0je5pqktklrcdaq4akz3e
+AGE-SECRET-KEY-1EWZWWSKA0TQVEVW2R5JXMPY7YFX4V2EM79W4V8RDH86MR20C422Q8NXNW4

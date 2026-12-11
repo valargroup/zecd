@@ -28,7 +28,7 @@ use zcash_primitives::block::BlockHash;
 use zcash_protocol::consensus::BlockHeight;
 
 use crate::network;
-use crate::wallet::keys::SeedKeeper;
+use crate::wallet::keys::{generate_identity, SeedKeeper};
 use crate::wallet::{open, read};
 
 /// The committed testnet test mnemonic (valueless TAZ wallet); reused here purely as a
@@ -1191,7 +1191,7 @@ async fn unencrypted_wallet_rejects_passphrase_rpcs() {
     let wd = dir.path().to_path_buf();
 
     // An identity-encrypted (unencrypted, in Bitcoin terms) wallet.
-    let identity = age::x25519::Identity::generate();
+    let identity = generate_identity();
     let recipient = identity.to_public();
     let mnemonic = <Mnemonic<English>>::from_phrase(TEST_PHRASE).unwrap();
     WalletStore::init_with_mnemonic(
@@ -1480,7 +1480,7 @@ async fn auto_unlock_refuses_foreign_database_at_startup() {
     let wd = dir.path().to_path_buf();
     let kp = crate::wallet::store::keys_path(&wd);
 
-    let identity = age::x25519::Identity::generate();
+    let identity = generate_identity();
     let recipient = identity.to_public();
     let mnemonic = <Mnemonic<English>>::from_phrase(TEST_PHRASE).unwrap();
     WalletStore::init_with_mnemonic(
@@ -1529,7 +1529,7 @@ async fn getrawtransaction_error_does_not_leak_upstream_endpoint() {
 
     // A minimal identity-model wallet with a matching account, so the actor starts cleanly and
     // its binding check passes; sending/unlock are irrelevant to a raw-tx fetch.
-    let identity = age::x25519::Identity::generate();
+    let identity = generate_identity();
     let recipient = identity.to_public();
     let mnemonic = <Mnemonic<English>>::from_phrase(TEST_PHRASE).unwrap();
     WalletStore::init_with_mnemonic(
