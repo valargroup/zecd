@@ -25,13 +25,14 @@ use zcash_client_backend::data_api::wallet::{
 use zcash_client_backend::data_api::{
     Account, AccountBirthday, AccountPurpose, AccountSource, CoinbaseFilter, InputSource,
     MaxSpendMode, NoteRetention, SentTransaction, SentTransactionOutput, TargetValue,
-    TransactionDataRequest, TransactionStatus, TransactionsInvolvingAddress, WalletRead,
-    WalletWrite,
+    TransactionDataRequest, TransactionStatus, TransactionsInvolvingAddress, WalletCommitmentTrees,
+    WalletRead, WalletWrite,
 };
 use zcash_client_backend::fees::{
     standard::MultiOutputChangeStrategy, DustOutputPolicy, SplitPolicy, StandardFeeRule,
     TransactionBalance,
 };
+use zcash_client_backend::pq_transparent::payment as pq_payment;
 use zcash_client_backend::proposal::{Proposal, ShieldedInputs};
 use zcash_client_backend::proto::service;
 use zcash_client_backend::wallet::{
@@ -47,7 +48,10 @@ use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
 use zcash_primitives::transaction::fees::{transparent as transparent_fees, FeeRule as _};
 use zcash_primitives::transaction::Transaction;
 use zcash_proofs::prover::LocalTxProver;
-use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters};
+use zcash_protocol::consensus::{
+    BlockHeight, BranchId, NetworkUpgrade, Parameters, NU8_GLOBAL_SHIELDED_BUDGET,
+    NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
+};
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool, TxId};
 use zcash_transparent::address::TransparentAddress;
@@ -6138,6 +6142,13 @@ impl WalletActor {
         // note selection; the synchronous sends pass `None` and use the configured policy.
         let policy = confirmations.unwrap_or(self.confirmations_policy);
 
+        // librustzcash's proposal paths refuse a receiver that only takes PQ transparent value.
+        if request_pays_pq_transparent(&self.network, &request) {
+            return self
+                .do_send_pq(request, policy, privacy, source, usk, account_id)
+                .await;
+        }
+
         // The cached-Orchard PCZT path can't finalize a Sapling output: its extractor is handed no
         // Sapling verifying key. A send to a Sapling-only recipient therefore takes the fused path,
         // which proves and verifies Sapling outputs itself. A transparent-funded send takes it
@@ -6198,6 +6209,281 @@ impl WalletActor {
         self.broadcast_committed(txid, raw).await?;
         self.update_status();
         log_send_latency("inline", shape, build, prove, store, b0.elapsed(), tx_bytes);
+        Ok(txid)
+    }
+
+    /// Pay one PQ transparent receiver (see [`request_pays_pq_transparent`]) from the account's
+    /// Ironwood notes, with Ironwood change, as a v7 transaction. librustzcash's proposal API
+    /// refuses this receiver, so the payment is quoted with `pq_transparent::payment::propose`,
+    /// adding the largest notes first until they cover the amount and fee. It is then proved,
+    /// signed, stored and broadcast inline, like the cached PCZT path.
+    async fn do_send_pq(
+        &mut self,
+        request: TransactionRequest,
+        policy: ConfirmationsPolicy,
+        privacy: SendPrivacy,
+        source: SendSource,
+        usk: zcash_keys::keys::UnifiedSpendingKey,
+        account_id: AccountUuid,
+    ) -> Result<TxId, RpcError> {
+        // Paying it reveals the amount and recipient, like any transparent recipient. The RPC
+        // layer refuses this first. The actor rechecks it for any other caller.
+        if !privacy.allows_transparent_recipient() {
+            return Err(RpcError::invalid_parameter(format!(
+                "Privacy policy {} rejects a PQ transparent recipient, since paying it reveals \
+                 the amount and recipient on-chain.",
+                privacy.policy_name()
+            )));
+        }
+        let from_ironwood = match &source {
+            SendSource::Unspecified | SendSource::Shielded => true,
+            SendSource::ShieldedFamily(family) => family.pools().contains(&ShieldedPool::Ironwood),
+            SendSource::Transparent(_) => false,
+        };
+        if !from_ironwood {
+            return Err(RpcError::invalid_parameter(
+                "a PQ transparent receiver can only be paid from Ironwood notes",
+            ));
+        }
+        let mut payments = request.payments().values();
+        let (Some(payment), None) = (payments.next(), payments.next()) else {
+            return Err(RpcError::invalid_parameter(
+                "a PQ transparent receiver must be the only recipient of its send",
+            ));
+        };
+        if payment.memo().is_some() {
+            return Err(RpcError::invalid_parameter(
+                "a PQ transparent receiver cannot take a memo",
+            ));
+        }
+        let amount = payment.amount().ok_or_else(|| {
+            RpcError::invalid_parameter("a send amount is required for each recipient")
+        })?;
+        let recipient_address = payment.recipient_address().clone();
+
+        // A wallet that doesn't cache the key still proves through the stack's process-wide
+        // cache, which the fused path warms too.
+        let keys = match self.orchard_keys.clone() {
+            Some(keys) => keys.get().await?,
+            None => ProvingKeys::new().get().await?,
+        };
+        let net = self.network;
+        let trust_own = self.trust_own_transactions;
+        let orchard_action_limit = self.spend_limits.orchard_action_limit();
+        let max_tx_bytes = self.spend_limits.max_tx_bytes();
+        let engine_dir = self.engine_dir.clone();
+        let scope = self.scope();
+        let db = &mut self.db_data;
+        let (txid, raw, shape, build, prove, store) =
+            tokio::task::block_in_place(move || -> Result<_, RpcError> {
+                let start = Instant::now();
+                let (target, anchor) = db
+                    .get_target_and_anchor_heights(policy.trusted())
+                    .map_err(RpcError::database_internal)?
+                    .ok_or_else(|| {
+                        RpcError::wallet("wallet has no chain tip yet; cannot build a transaction")
+                    })?;
+                let recipient = match pq_payment::Destination::from_payment_address(
+                    &net,
+                    target.into(),
+                    &recipient_address.encode(),
+                )
+                .map_err(pq_payment_err)?
+                {
+                    Some(recipient @ pq_payment::Destination::PqTransparent(_)) => recipient,
+                    _ => {
+                        return Err(RpcError::wallet(
+                            "the recipient has no PQ transparent receiver",
+                        ))
+                    }
+                };
+                let fvk = orchard::keys::FullViewingKey::from(usk.orchard());
+                let change = pq_payment::Change::Ironwood {
+                    network: net.network_type(),
+                    address: fvk.address_at(0u32, orchard::keys::Scope::Internal),
+                    ovk: Some(fvk.to_ovk(orchard::keys::Scope::Internal)),
+                };
+                let mut notes = db
+                    .select_spendable_notes(
+                        account_id,
+                        TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                        &[ShieldedPool::Ironwood],
+                        target,
+                        policy,
+                        &[],
+                        LockFilter::Unfiltered,
+                    )
+                    .map_err(RpcError::database_internal)?
+                    .take_ironwood();
+                // As in librustzcash's own PQ payment helper: a note at a one-time address is
+                // not this key's to spend, and NU8's per-block caps bound the actions.
+                notes.retain(|note| note.one_time_key_id().is_none());
+                notes.sort_by_key(|note| std::cmp::Reverse(note.note().value().inner()));
+                notes.truncate(
+                    NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT.min(NU8_GLOBAL_SHIELDED_BUDGET),
+                );
+
+                // Add notes largest first until they pay the amount and the fee, witnessing
+                // each note only once it joins the payment.
+                let rule = Zip317FeeRule::standard();
+                let mut coins = Vec::new();
+                let mut available = 0u64;
+                let mut quote = None;
+                for note in &notes {
+                    let path = db
+                        .with_ironwood_tree_mut::<_, _, ProposalError>(|tree| {
+                            Ok(tree.witness_at_checkpoint_id_caching(
+                                note.note_commitment_tree_position(),
+                                &anchor,
+                            )?)
+                        })
+                        .map_err(|e| RpcError::wallet(format!("Ironwood witness failed: {e}")))?
+                        .flatten()
+                        .ok_or_else(|| {
+                            RpcError::wallet(format!(
+                                "no Ironwood witness at anchor height {anchor}"
+                            ))
+                        })?;
+                    coins.push(pq_payment::SelectedCoin::Ironwood {
+                        note: *note.note(),
+                        path: path.into(),
+                        fvk: fvk.clone(),
+                    });
+                    available = available.saturating_add(note.note().value().inner());
+                    if available < amount.into_u64() {
+                        continue;
+                    }
+                    match pq_payment::propose(
+                        &net,
+                        target.into(),
+                        &coins,
+                        &recipient,
+                        pq_payment::PaymentAmount::Exact(amount),
+                        Some(&change),
+                        &rule,
+                    ) {
+                        Ok(quoted) => {
+                            quote = Some(quoted);
+                            break;
+                        }
+                        Err(pq_payment::PaymentError::InsufficientFunds) => {}
+                        Err(e) => return Err(pq_payment_err(e)),
+                    }
+                }
+                let Some(quote) = quote else {
+                    let err = RpcError::insufficient_funds(format!(
+                        "Insufficient funds: {available} zatoshis spendable in Ironwood notes, \
+                         {} required plus the fee",
+                        amount.into_u64()
+                    ))
+                    .with_details(ErrorDetails::InsufficientFunds(
+                        InsufficientFunds {
+                            available: Some(available),
+                            ..Default::default()
+                        },
+                    ));
+                    return Err(enrich_insufficient_funds(
+                        db,
+                        &engine_dir,
+                        scope,
+                        policy,
+                        err,
+                    ));
+                };
+                let used = coins.len();
+                if orchard_action_limit != 0 && used > orchard_action_limit {
+                    return Err(RpcError::invalid_parameter(format!(
+                        "Paying this takes {used} Ironwood notes, over the current limit of \
+                         {orchard_action_limit} actions. Consolidate first with \
+                         z_mergetoaddress, or raise [spend] orchard_action_limit."
+                    )));
+                }
+                let build = start.elapsed();
+
+                let p0 = Instant::now();
+                let v3_err = |e: pczt::v3::Error| {
+                    RpcError::wallet(format!("PQ transparent payment failed: {e:?}"))
+                };
+                let pq_payment::QuotedPayment {
+                    recipient_value,
+                    fee,
+                    mut pczt,
+                    ..
+                } = quote;
+                pczt.finalize_io().map_err(v3_err)?;
+                pczt.prove(keys.pk).map_err(v3_err)?;
+                pczt.sign_ironwood(&orchard::keys::SpendAuthorizingKey::from(usk.orchard()))
+                    .map_err(v3_err)?;
+                // Extraction checks every signature but leaves the proof to the caller.
+                let tx = pczt
+                    .finalize()
+                    .and_then(|pczt| pczt.extract(&[]))
+                    .map_err(v3_err)?;
+                let actions = tx
+                    .ironwood_bundle()
+                    .map_or(0, |bundle| bundle.actions().len());
+                tx.ironwood_bundle()
+                    .ok_or_else(|| RpcError::wallet("the payment has no Ironwood bundle"))?
+                    .verify_proof(&keys.vk)
+                    .map_err(|e| {
+                        RpcError::wallet(format!("the Ironwood proof did not verify: {e:?}"))
+                    })?;
+                let prove = p0.elapsed();
+                let mut raw = Vec::new();
+                tx.write(&mut raw)
+                    .map_err(|e| RpcError::misc(format!("failed to serialize transaction: {e}")))?;
+                if max_tx_bytes != 0 && raw.len() > max_tx_bytes {
+                    return Err(RpcError::invalid_parameter(format!(
+                        "This payment built a {}-byte transaction, over the current limit of \
+                         {max_tx_bytes}. Consolidate first with z_mergetoaddress, or raise \
+                         [spend] max_tx_bytes.",
+                        raw.len()
+                    )));
+                }
+
+                let s0 = Instant::now();
+                let txid = tx.txid();
+                // The recipient is the payment's first PQ output, and there are no legacy ones.
+                let outputs = [SentTransactionOutput::from_parts(
+                    0,
+                    Recipient::External {
+                        recipient_address,
+                        output_pool: PoolType::Transparent,
+                    },
+                    recipient_value,
+                    None,
+                )];
+                let sent = SentTransaction::new(
+                    &tx,
+                    time::OffsetDateTime::now_utc(),
+                    target,
+                    account_id,
+                    &outputs,
+                    fee,
+                    &[],
+                );
+                db.store_transactions_to_be_sent(std::slice::from_ref(&sent))
+                    .map_err(RpcError::database_internal)?;
+                // Records the Ironwood change now, as the PCZT path does, so the balance
+                // doesn't dip until the payment is mined.
+                decrypt_and_store_transaction(&net, db, &tx, None)
+                    .map_err(RpcError::database_internal)?;
+                mark_own_tx_trusted(db, txid, trust_own);
+                let shape = SendShape {
+                    inputs: used,
+                    orchard_actions: actions,
+                    // Nothing estimated this payment's size: the limit was checked on the
+                    // built transaction.
+                    est_tx_bytes: raw.len(),
+                };
+                Ok((txid, raw, shape, build, prove, s0.elapsed()))
+            })?;
+
+        let tx_bytes = raw.len();
+        let b0 = Instant::now();
+        self.broadcast_committed(txid, raw).await?;
+        self.update_status();
+        log_send_latency("pq", shape, build, prove, store, b0.elapsed(), tx_bytes);
         Ok(txid)
     }
 
@@ -6335,12 +6621,14 @@ impl WalletActor {
             reply,
         } = send;
         // Fully transparent payments and transparent sources need the inline builder.
-        // Sapling outputs need its verifying key. Keep the caller's original funding policy
-        // on both paths, including the shielded fallback for a source-less payout.
+        // Sapling outputs need its verifying key, and PQ transparent payments have only an
+        // inline path. Keep the caller's original funding policy on both paths, including the
+        // shielded fallback for a source-less payout.
         if privacy == SendPrivacy::AllowFullyTransparent
             || matches!(source, SendSource::Transparent(_))
             || !self.pipeline_eligible()
             || request_pays_sapling_output(&self.network, &request)
+            || request_pays_pq_transparent(&self.network, &request)
         {
             let res = self.do_send(request, confirmations, privacy, source).await;
             let _ = reply.send(res);
@@ -8277,6 +8565,22 @@ fn request_pays_sapling_output(net: &ZNetwork, request: &TransactionRequest) -> 
     })
 }
 
+/// Whether any payment in `request` goes to a unified address whose only receivers are
+/// transparent, one of them post-quantum. librustzcash won't pay such an address once NU8 is
+/// active: it needs a v7 PQ transparent payment, which `do_send` builds itself.
+fn request_pays_pq_transparent(net: &ZNetwork, request: &TransactionRequest) -> bool {
+    let net_type = net.network_type();
+    request.payments().values().any(|p| {
+        p.recipient_address()
+            .clone()
+            .convert_if_network::<Address>(net_type)
+            .is_ok_and(|addr| {
+                matches!(&addr, Address::Unified(ua) if ua.has_pq_transparent())
+                    && !crate::address::has_shielded_receiver(&addr)
+            })
+    })
+}
+
 /// Whether any payment in `request` targets an address with no shielded receiver (a bare
 /// transparent recipient, forcing a transparent output). Used to gate a transparent *source*:
 /// transparent inputs plus a transparent output is a fully transparent transaction, which
@@ -8586,6 +8890,27 @@ fn log_send_latency(
              applied to too small a number; please report this at \
              forum.zcashcommunity.com with the zecd version"
         );
+    }
+}
+
+/// Map a PQ transparent payment error to an `RpcError`: a shortfall is `-6` like every other
+/// send's, a receiver the payment can't serve is `-8`, and anything else is `-4`.
+fn pq_payment_err(e: pq_payment::PaymentError) -> RpcError {
+    use pq_payment::PaymentError;
+    match e {
+        PaymentError::InsufficientFunds => RpcError::insufficient_funds(
+            "Insufficient funds: the spendable Ironwood notes don't cover the amount and fee",
+        ),
+        PaymentError::Inactive => {
+            RpcError::invalid_parameter("a PQ transparent receiver can't be paid before NU8")
+        }
+        PaymentError::UnsupportedAddressExpiry => RpcError::invalid_parameter(
+            "paying a PQ transparent receiver in an address with an expiry isn't supported",
+        ),
+        PaymentError::InvalidOutput => {
+            RpcError::invalid_parameter("this PQ transparent receiver can't be paid")
+        }
+        e => RpcError::wallet(format!("building the PQ transparent payment failed: {e:?}")),
     }
 }
 
@@ -10286,6 +10611,68 @@ mod tests {
         assert!(
             request_pays_sapling_output(&net, &mixed),
             "one Sapling recipient among several diverts the whole send"
+        );
+    }
+
+    /// Only an address whose receivers are all transparent, one of them PQ, takes the PQ
+    /// payment path. With an Orchard receiver beside it, the normal path pays Orchard.
+    #[test]
+    fn request_pays_pq_transparent_flags_only_pq_transparent_recipients() {
+        use super::request_pays_pq_transparent;
+        use crate::network::ZNetwork;
+        use zcash_address::{unified::PqScheme, ZcashAddress};
+        use zcash_keys::address::{Address, UnifiedAddress};
+        use zcash_keys::keys::{ReceiverRequirement::*, UnifiedAddressRequest, UnifiedSpendingKey};
+        use zcash_protocol::value::Zatoshis;
+        use zip32::{AccountId, DiversifierIndex};
+        use zip321::{Payment, TransactionRequest};
+
+        let net = ZNetwork::Test;
+        // A UA carrying Orchard and P2PKH receivers, no Sapling.
+        let request = UnifiedAddressRequest::unsafe_custom(Require, Omit, Require);
+        let ufvk = UnifiedSpendingKey::from_seed(&net, &[7u8; 32], AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let (ua, _) = ufvk.find_address(DiversifierIndex::new(), request).unwrap();
+        let orchard =
+            UnifiedAddress::from_receivers(ua.orchard().cloned(), None, None, None, None).unwrap();
+
+        let pq_only = Address::Unified(Box::new(UnifiedAddress::from_pq_transparent_receiver(
+            PqScheme::Bonsai,
+            [1u8; 32],
+            None,
+            None,
+        )));
+        let pq_and_orchard = Address::Unified(Box::new(
+            orchard
+                .clone()
+                .with_pq_transparent_receiver(PqScheme::Bonsai, [1u8; 32])
+                .unwrap(),
+        ));
+        let orchard_only = Address::Unified(Box::new(orchard));
+        let legacy = Address::Transparent(*ua.transparent().unwrap());
+
+        let payment_to = |addr: &Address| {
+            let zaddr = ZcashAddress::try_from_encoded(&addr.encode(&net)).unwrap();
+            Payment::without_memo(zaddr, Zatoshis::const_from_u64(100_000_000))
+        };
+        let request_to = |addr: &Address| TransactionRequest::new(vec![payment_to(addr)]).unwrap();
+
+        assert!(request_pays_pq_transparent(&net, &request_to(&pq_only)));
+        assert!(
+            !request_pays_pq_transparent(&net, &request_to(&pq_and_orchard)),
+            "a PQ receiver beside an Orchard one is paid on Orchard"
+        );
+        assert!(!request_pays_pq_transparent(
+            &net,
+            &request_to(&orchard_only)
+        ));
+        assert!(!request_pays_pq_transparent(&net, &request_to(&legacy)));
+        let mixed =
+            TransactionRequest::new(vec![payment_to(&orchard_only), payment_to(&pq_only)]).unwrap();
+        assert!(
+            request_pays_pq_transparent(&net, &mixed),
+            "a PQ recipient among others still needs the PQ path, which then refuses the mix"
         );
     }
 
