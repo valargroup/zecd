@@ -15,6 +15,12 @@ project adheres to [Semantic Versioning](https://semver.org).
   the NU8 update. An Ironwood receipt the wallet disputed no longer counts, and a
   transaction with no stored expiry reports the one its Ironwood routing recorded.
 
+### Security
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650 and -0659).
+- `RUSTSEC-2026-0620` (`curve25519-dalek` 4.1.3) is accepted with a documented exception. Only
+  its AVX-512 backend is affected, which 4.x builds only on nightly Rust, and zecd builds on
+  stable. It comes in through `age` 0.12, and moving to `age` 0.13 removes it.
+
 ## [0.12.0-rc2] - 2026-12-11
 
 ### Added
