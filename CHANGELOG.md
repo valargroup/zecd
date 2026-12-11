@@ -7,6 +7,15 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.12.0-rc2] - 2026-12-11
+
+### Added
+- Sends can pay a unified address whose only receivers are transparent and include a
+  post-quantum one, such as a `tutest` address on Testnet. After NU8 such an address
+  takes only a v7 payment, which zecd now builds from the wallet's Ironwood notes with
+  Ironwood change. The payment must have that one recipient and no memo, and the privacy
+  policy must allow revealed recipients.
+
 ## [0.12.0-rc1] - 2026-12-11
 
 Supports NU8, which activated on Testnet at block 4,726,000. Earlier releases stop
@@ -1509,6 +1518,8 @@ Zcash, backed entirely by librustzcash and running as a light client.
 ### Security
 - Pre-release audit hardening; refuse to start on mainnet with the placeholder RPC password; enforce a 12-character passphrase minimum.
 
+[0.12.0-rc2]: https://github.com/valargroup/zecd/compare/v0.12.0-rc1...v0.12.0-rc2
+[0.12.0-rc1]: https://github.com/valargroup/zecd/compare/v0.11.0...v0.12.0-rc1
 [0.11.0]: https://github.com/valargroup/zecd/releases/tag/v0.11.0
 [0.10.0]: https://github.com/zecrocks/zecd/compare/v0.9.0...v0.10.0
 [0.10.0-rc1]: https://github.com/zecrocks/zecd/compare/v0.9.0...v0.10.0-rc1
