@@ -1,6 +1,6 @@
 [package]
 name = "zecd"
-version = "0.11.0"
+version = "0.12.0-rc1"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT OR Apache-2.0"
@@ -61,7 +61,7 @@ ripemd = "0.1"
 # `signmessage`/`verifymessage` sign the double-SHA256 message hash with the transparent
 # address's secp256k1 key and recover the signer's pubkey. The `recovery` feature provides the
 # recoverable-ECDSA API (compact 65-byte header+sig, as zcashd/zallet produce). Already in the
-# tree via the zcash crates, at the version the Zakura 5.4 family uses: the secret key handed to
+# tree via the zcash crates, at the version the Zakura Common family uses: the secret key handed to
 # `sign_message_with_key` comes from `zcash_transparent`, so the two must be one crate.
 secp256k1 = { version = "0.33", features = ["recovery"] }
 # rand 0.10 is the generation the Zakura Common stack speaks (`WalletDb`'s RNG parameter and
@@ -126,11 +126,11 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # - The crypto and protocol family (`zakura-orchard`, `zakura-primitives`, `zakura-keys`,
 #   `zakura-proofs`, `zakura-sapling-crypto`, `zakura-protocol`, `zakura-address`,
 #   `zakura-transparent`, `zakura-zip321`) releases in lockstep and is asked for at one version,
-#   `5.4`, matching the wallet layer (`zakura-client-backend`/`zakura-client-sqlite`
-#   0.1.0-rc9.8, `zakura-pczt` 0.1.0-rc9.1), which requires `^5.4.0` of each. A *second* copy of
-#   any member would be a second, incompatible type family. 4.0.0 was the release that scheduled
+#   `7.0.0-alpha.5`, matching the wallet layer (`zakura-client-backend`/`zakura-client-sqlite`/
+#   `zakura-pczt` 0.2.0-alpha.1). A *second* copy of any member would be a second, incompatible
+#   type family. 7.0 schedules NU8 on testnet (4,726,000); 4.0.0 was the release that scheduled
 #   NU7 on mainnet (3,543,405); 2.2.0 had scheduled it on testnet only (`network::tests` pins
-#   both heights). 5.x changes no consensus rule, address or key encoding.
+#   those heights). Both 7.0 families come from the git revisions in `[patch.crates-io]`.
 # - The crates the forks still take from crates.io (`zcash_encoding`, `zip32`, `nonempty`,
 #   `incrementalmerkletree`, `shardtree`, `secp256k1`) stay on crates.io here too,
 #   at requirements compatible with the forks', so exactly one copy of each enters the graph.
@@ -151,8 +151,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # `ProvingKeyCache::build` arms once via `ProvingKey::prepare_proving()` - the prover
 # then commits through the prepared tables on bounded-width thread pools. Without the feature
 # that call is a no-op returning `false`.
-orchard = { package = "zakura-orchard", version = "5.4", default-features = false, features = ["circuit", "orbits", "backend-halo2"] }
-zcash_address = { package = "zakura-address", version = "5.4" }
+orchard = { package = "zakura-orchard", version = "7.0.0-alpha.5", default-features = false, features = ["circuit", "orbits", "backend-halo2"] }
+zcash_address = { package = "zakura-address", version = "7.0.0-alpha.5" }
 # `CompactSize` builds the length-prefixed preimage for the `signmessage`/`verifymessage`
 # message hash (magic + message, each CompactSize-prefixed, double-SHA256), byte-identical to
 # zcashd's `rpc/misc.cpp` and zallet. 0.5, matching the rest of the Zakura stack (the 5.4
@@ -162,18 +162,18 @@ zcash_encoding = "0.5"
 # and the received-by-address read paths; zecd's own wallets never expose transparent receivers.
 # `pczt` exposes `create_pczt_from_proposal` / `extract_and_store_transaction_from_pczt`, the
 # build/prove/store seam that lets the proving step take a cached Orchard proving key.
-zcash_client_backend = { package = "zakura-client-backend", version = "0.1.0-rc9.8", features = ["lightwalletd-tonic-tls-webpki-roots", "orchard", "transparent-inputs", "pczt"] }
-zcash_client_sqlite = { package = "zakura-client-sqlite", version = "0.1.0-rc9.8", features = ["unstable", "orchard", "serde", "transparent-inputs"] }
-zcash_keys = { package = "zakura-keys", version = "5.4", features = ["unstable", "orchard"] }
-zcash_primitives = { package = "zakura-primitives", version = "5.4" }
-zcash_proofs = { package = "zakura-proofs", version = "5.4", features = ["bundled-prover"] }
-zcash_protocol = { package = "zakura-protocol", version = "5.4", features = ["local-consensus"] }
-zcash_transparent = { package = "zakura-transparent", version = "5.4" }
+zcash_client_backend = { package = "zakura-client-backend", version = "0.2.0-alpha.1", features = ["lightwalletd-tonic-tls-webpki-roots", "orchard", "transparent-inputs", "pczt"] }
+zcash_client_sqlite = { package = "zakura-client-sqlite", version = "0.2.0-alpha.1", features = ["unstable", "orchard", "serde", "transparent-inputs"] }
+zcash_keys = { package = "zakura-keys", version = "7.0.0-alpha.5", features = ["unstable", "orchard"] }
+zcash_primitives = { package = "zakura-primitives", version = "7.0.0-alpha.5" }
+zcash_proofs = { package = "zakura-proofs", version = "7.0.0-alpha.5", features = ["bundled-prover"] }
+zcash_protocol = { package = "zakura-protocol", version = "7.0.0-alpha.5", features = ["local-consensus"] }
+zcash_transparent = { package = "zakura-transparent", version = "7.0.0-alpha.5" }
 # Script asm rendering + standard-script solver for `getrawtransaction` (already in the
-# tree via zcash_transparent). The 5.4 family takes Zakura's fork of the crate Zallet uses for
+# tree via zcash_transparent). The Common family takes Zakura's fork of the crate Zallet uses for
 # this, so zecd follows: a crates.io `zcash_script` beside it would be a second type family.
-zcash_script = { package = "zakura-zcash-script", version = "0.0.1" }
-sapling = { package = "zakura-sapling-crypto", version = "5.4" }
+zcash_script = { package = "zakura-zcash-script", version = "0.0.4-alpha.5" }
+sapling = { package = "zakura-sapling-crypto", version = "7.0.0-alpha.5" }
 # `NonEmpty` is the shape librustzcash's proposal API speaks (`ShieldedInputs::from_parts`,
 # `Proposal` steps); needed by the hand-built z_mergetoaddress proposals. Same version the
 # librustzcash workspace pins, so the types unify - which is why this stays at 0.11 rather than
@@ -181,9 +181,9 @@ sapling = { package = "zakura-sapling-crypto", version = "5.4" }
 nonempty = "0.11"
 # PCZT roles (Prover/Signer) for the cached-proving-key send path. The version tracks the
 # `zakura-client-backend` `pczt` feature's own pin.
-pczt = { package = "zakura-pczt", version = "0.1.0-rc9.1", default-features = false, features = ["prover", "signer", "orchard", "sapling"] }
+pczt = { package = "zakura-pczt", version = "0.2.0-alpha.1", default-features = false, features = ["prover", "signer", "orchard", "sapling"] }
 zip32 = "0.2"
-zip321 = { package = "zakura-zip321", version = "5.4" }
+zip321 = { package = "zakura-zip321", version = "7.0.0-alpha.5" }
 libc = "0.2.186"
 # Single-instance guard: an advisory exclusive lock on `<datadir>/.lock` so two zecd processes
 # can't operate on the same data directory at once (mirrors zallet / zcashd). Linux only needs
@@ -236,11 +236,9 @@ mimalloc-secure = ["mimalloc", "mimalloc/secure"]
 # past 3_428_143 is an ironwood send. NU7 follows the same model: compiled unconditionally (the
 # 2.x family dropped upstream's `zcash_unstable = "nu7"` cfg gate), activated by height - testnet
 # 4_465_026, mainnet 3_543_405 - and on regtest via `ZECD_REGTEST_NU7_HEIGHT`, which CI sets to
-# 12 for the whole tier. Every dependency here is a crates.io release and there are no git pins
-# or `[patch.crates-io]` entries, but not every one is a *stable* release: the Zakura wallet
-# layer (`zakura-client-backend`/`zakura-client-sqlite` 0.1.0-rc9.8, `zakura-pczt` 0.1.0-rc9.1)
-# is still on release candidates, and the crypto family moves with it, on a wallet-layer
-# release.
+# 12 for the whole tier. NU8 is compiled the same way and scheduled on testnet only. The Zakura
+# wallet layer and the crypto family that schedule it are unreleased, so they come from the git
+# revisions in `[patch.crates-io]` at the end of this file.
 
 [dev-dependencies]
 tokio = { version = "1.21", features = ["test-util"] }
@@ -269,8 +267,7 @@ tower = { version = "0.5", features = ["util"] }
 # shardtree/incrementalmerkletree git pins went with it: this line depends on published
 # `shardtree 0.7` / `incrementalmerkletree 0.8.2`, which carry the explicit-checkpoint-retention
 # APIs and the `clear_flags` checkpoint-pruning panic fix the old pins existed for. Zecd carries
-# **no fork of its own, no git pins, and no prerelease requirements beyond the `zakura-*`
-# wallet layer's own `-rc` version numbers**.
+# no fork of its own. Its only git pins are the Zakura revisions that carry NU8.
 #
 # Still-relevant notes inherited from the git-pin era (they describe the forked line too):
 #
@@ -336,8 +333,26 @@ tower = { version = "0.5", features = ["util"] }
 #   (`requires_ironwood_proof`/`create_ironwood_proof`) using a `PostNu6_3` proving key (see
 #   `actor.rs`; mirrors devtool's `pczt/prove.rs`).
 #
-# There are **no `[patch.crates-io]` entries**. The tree carried one until `age 0.12`: a vendored
-# `i18n-embed-fl` 0.9.4 with the deterministic-argument-order fix from kellpossible/cargo-i18n#151
-# backported, without which `age`'s `fl!` macro expansions (and therefore the reproducible Docker
-# builds) were a per-build coin flip. `age` 0.12 depends on `i18n-embed-fl` 0.10, which carries
+# The only `[patch.crates-io]` entries are the Zakura NU8 pins. The tree carried one more until
+# `age 0.12`: a vendored `i18n-embed-fl` 0.9.4 with the deterministic-argument-order fix from
+# kellpossible/cargo-i18n#151 backported, without which `age`'s `fl!` macro expansions (and
+# therefore the reproducible Docker builds) were a per-build coin flip. `age` 0.12 depends on `i18n-embed-fl` 0.10, which carries
 # that fix upstream, so the vendored copy and the patch entry are gone.
+
+# NU8 (Testnet height 4,726,000) is only in the unreleased Zakura wallet layer. Pin the
+# wallet-libraries main revision and the Common revision it builds against until both publish.
+[patch.crates-io]
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-keys = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-proofs = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-zip321 = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
+zakura-client-backend = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "4991bd169cfa0fab58c85446ba7d3916e85bfd3e" }
+zakura-client-sqlite = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "4991bd169cfa0fab58c85446ba7d3916e85bfd3e" }
+zakura-pczt = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "4991bd169cfa0fab58c85446ba7d3916e85bfd3e" }

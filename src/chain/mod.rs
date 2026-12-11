@@ -856,6 +856,7 @@ mod tests {
     }
 
     const NU7: u32 = 0x7719_0ad9;
+    const NU8: u32 = 0x42e1_3092;
 
     /// The case the height check exists for: a node that has scheduled an upgrade this build
     /// knows by branch ID but has no height for. That was mainnet NU7 until the protocol crate
@@ -883,6 +884,7 @@ mod tests {
             nu6_2: h(4),
             nu6_3: h(8),
             nu7: None,
+            nu8: None,
         });
         let i = info(
             vec![
@@ -958,7 +960,7 @@ mod tests {
         );
     }
 
-    /// The live testnet schedule (NU6.3 and NU7 both in force) agrees with this build, and an
+    /// The live testnet schedule (NU6.3, NU7 and NU8 all in force) agrees with this build, and an
     /// entry that reports no height is never compared - silence about the schedule is not a
     /// disagreement with it.
     #[test]
@@ -975,9 +977,10 @@ mod tests {
                     UpgradeStatus::Active,
                 ),
                 upgrade(NU7, "NU7", 4_465_026, UpgradeStatus::Active),
+                upgrade(NU8, "NU8", 4_726_000, UpgradeStatus::Active),
             ],
-            Some(NU7),
-            Some(NU7),
+            Some(NU8),
+            Some(NU8),
         );
         assert!(unsupported_upgrades(&i, &ZNetwork::Test).is_empty());
 
@@ -1018,8 +1021,8 @@ mod tests {
     /// The field specimen: a Zakura 1.5.1 testnet node that never adopted NU7. Its map stops at
     /// NU6.3, its tip is past NU7's 4,465,026 and its tip branch is still NU6.3 - a fork the rest
     /// of the network left. This build schedules NU7 there, so the node is reported as not
-    /// upgraded, active, at this build's height. Before this check the detector found nothing
-    /// and `chain info` called the endpoint usable.
+    /// upgraded, active, at this build's height, followed by NU8, still pending at that tip.
+    /// Before this check the detector found nothing and `chain info` called the endpoint usable.
     #[test]
     fn a_node_that_did_not_adopt_a_scheduled_upgrade_is_reported() {
         let nu63 = u32::from(BranchId::Nu6_3);
@@ -1032,12 +1035,16 @@ mod tests {
             )
         };
         let got = unsupported_upgrades(&i, &ZNetwork::Test);
-        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(got[0].kind, UnsupportedKind::UpstreamNotUpgraded);
         assert_eq!(got[0].branch_id, NU7);
         assert_eq!(got[0].name, "NU7");
         assert_eq!(got[0].activation_height, Some(4_465_026));
         assert!(got[0].active);
+        assert_eq!(got[1].kind, UnsupportedKind::UpstreamNotUpgraded);
+        assert_eq!(got[1].branch_id, NU8);
+        assert_eq!(got[1].activation_height, Some(4_726_000));
+        assert!(!got[1].active);
     }
 
     /// The same node before activation - zebra 6.x on mainnet ahead of block 3,543,405 - is the
