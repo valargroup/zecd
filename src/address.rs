@@ -138,7 +138,9 @@ pub fn single_receiver_for_pool<P: Parameters>(params: &P, s: &str, pool: i64) -
         3 | 4 => match &addr {
             Address::Unified(ua) => ua
                 .orchard()
-                .and_then(|orch| UnifiedAddress::from_receivers(Some(*orch), None, None, None, None))
+                .and_then(|orch| {
+                    UnifiedAddress::from_receivers(Some(*orch), None, None, None, None)
+                })
                 .map(|single| single.encode(params)),
             _ => None,
         },

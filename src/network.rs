@@ -72,7 +72,8 @@ impl ZNetwork {
         use NetworkUpgrade::*;
         // Newest first; the first one this network schedules decides.
         const NEWEST_FIRST: [NetworkUpgrade; 12] = [
-            Nu8, Nu7, Nu6_3, Nu6_2, Nu6_1, Nu6, Nu5, Canopy, Heartwood, Blossom, Sapling, Overwinter,
+            Nu8, Nu7, Nu6_3, Nu6_2, Nu6_1, Nu6, Nu5, Canopy, Heartwood, Blossom, Sapling,
+            Overwinter,
         ];
         let mainnet = matches!(self, ZNetwork::Main);
         let Some(newest) = NEWEST_FIRST

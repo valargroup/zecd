@@ -226,7 +226,11 @@ mod tests {
         let encoded =
             seed_ufvk_encoded(net, &seed_from(TEST_PHRASE), account_index_zero()).unwrap();
         let parsed = UnifiedFullViewingKey::decode(&net, &encoded).unwrap();
-        assert_eq!(parsed.encode(&net).unwrap(), encoded, "encode(decode(x)) == x");
+        assert_eq!(
+            parsed.encode(&net).unwrap(),
+            encoded,
+            "encode(decode(x)) == x"
+        );
 
         // Import the parsed key view-only (what `init --ufvk` does) and confirm the account
         // read back from the database still encodes to the pinned value.
