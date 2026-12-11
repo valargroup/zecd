@@ -7,6 +7,14 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+- `listtransactions`, `z_listtransactions` and `listsinceblock` no longer total the whole
+  wallet history to return a page of it. On a 64,521-transaction wallet `listtransactions`
+  took 80 seconds and about 4 GB of temporary files, and now takes a fifth of a second.
+- `gettransaction` and `getwalletinfo.txcount` match the wallet layer's history again after
+  the NU8 update. An Ironwood receipt the wallet disputed no longer counts, and a
+  transaction with no stored expiry reports the one its Ironwood routing recorded.
+
 ## [0.12.0-rc2] - 2026-12-11
 
 ### Added
