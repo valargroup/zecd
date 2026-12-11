@@ -1828,6 +1828,242 @@ fn transaction_record_matches_the_view_it_replaces() {
     }
 }
 
+/// [`read::query_transactions`] must return the rows the `v_transactions` statement it replaced
+/// returned, in the same order, for every window a caller can ask for. That statement sorted and
+/// paged the view, so every call aggregated the whole wallet. The page now comes from the base
+/// tables (`read::tx_page_sql`), and this pins the two together.
+///
+/// The fixture covers what the page has to get right: a three-way tie at one height, broken by
+/// txid in either direction and walked one row at a time by the `LIMIT 1` windows; unmined
+/// transactions sorting by expiry after the mined ones, one of them by the expiry Ironwood
+/// routing recorded; an unmined transaction with no expiry, which sorts last; a spend, so a
+/// balance delta has a negative term; and two transactions the view leaves out, one holding only
+/// a disputed Ironwood receipt and one that isn't the account's.
+#[test]
+fn query_transactions_matches_the_view_it_replaces() {
+    let net = network::regtest();
+    let dir = tempfile::tempdir().unwrap();
+    let engine_dir = dir.path();
+    let mut db = open::init_dbs(net, engine_dir).expect("init regtest dbs");
+    let (account, _) = db
+        .create_account("primary", &test_seed(), &genesis_birthday(), None)
+        .expect("create regtest account");
+    drop(db);
+
+    let conn = rusqlite::Connection::open(open::data_db_path(engine_dir)).unwrap();
+    let account_id: i64 = conn
+        .query_row("SELECT id FROM accounts LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let address_id: i64 = conn
+        .query_row("SELECT id FROM addresses LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    for height in [100u32, 200] {
+        conn.execute(
+            "INSERT INTO blocks (height, hash, time, sapling_tree) VALUES (?1, ?2, ?3, X'00')",
+            rusqlite::params![
+                height,
+                vec![height as u8; 32],
+                1_700_000_000 + i64::from(height)
+            ],
+        )
+        .unwrap();
+    }
+    // (id_tx and txid byte, mined height, expiry height), inserted out of txid order so the
+    // tie's order can't come from insertion order.
+    let txs: [(u8, Option<u32>, Option<u32>); 9] = [
+        (2, Some(100), Some(0)),
+        (3, Some(100), Some(0)),
+        (1, Some(100), Some(0)),
+        (4, Some(200), Some(0)),
+        (5, None, Some(300)),
+        (6, None, Some(0)),
+        (7, None, None),
+        (8, Some(200), Some(0)),
+        (9, Some(200), Some(0)),
+    ];
+    for (id, mined, expiry) in txs {
+        conn.execute(
+            "INSERT INTO transactions (id_tx, txid, mined_height, tx_index, expiry_height,
+                                       min_observed_height)
+             VALUES (?1, ?2, ?3, ?4, ?5, 100)",
+            rusqlite::params![id, vec![id; 32], mined, mined.map(|_| id), expiry],
+        )
+        .unwrap();
+        if id <= 7 {
+            conn.execute(
+                "INSERT INTO transparent_received_outputs
+                     (transaction_id, output_index, account_id, address, script, value_zat,
+                      address_id)
+                 VALUES (?1, 0, ?2, 'tmtest', X'00', ?3, ?4)",
+                rusqlite::params![id, account_id, 1000 * i64::from(id), address_id],
+            )
+            .unwrap();
+        }
+    }
+    let output_of_tx_1: i64 = conn
+        .query_row(
+            "SELECT id FROM transparent_received_outputs WHERE transaction_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO transparent_received_output_spends (transparent_received_output_id,
+                                                         transaction_id)
+             VALUES ({output_of_tx_1}, 4);
+         INSERT INTO ironwood_enhance_routing (transaction_id, route, history_expiry_height)
+             VALUES (7, 0, 250);
+         INSERT INTO ironwood_received_notes
+             (transaction_id, action_index, account_id, diversifier, value, rho, rseed,
+              is_change, memo, note_version)
+             VALUES (8, 0, {account_id}, zeroblob(11), 480000, zeroblob(32), zeroblob(32), 0,
+                     X'F6', 3);
+         INSERT INTO ironwood_one_time_disputed_receipts (note_id) VALUES (last_insert_rowid());"
+    ))
+    .unwrap();
+
+    // What `query_transactions` ran before, reduced to the columns that came from the view.
+    let via_view = |newest_first: bool| {
+        let (dir, nulls) = if newest_first {
+            ("DESC", "FIRST")
+        } else {
+            ("ASC", "LAST")
+        };
+        format!(
+            "SELECT v.txid, v.mined_height, v.expiry_height, v.account_balance_delta,
+                    v.fee_paid, v.block_time, v.tx_index, b.hash AS block_hash
+             FROM v_transactions v
+             LEFT JOIN blocks b ON b.height = v.mined_height
+             WHERE (:start_height IS NULL OR v.mined_height >= :start_height
+                    OR (v.mined_height IS NULL AND :end_height IS NULL))
+               AND (:end_height IS NULL OR v.mined_height < :end_height)
+               AND (:scope_account IS NULL OR v.account_uuid = :scope_account)
+             ORDER BY COALESCE(v.mined_height,
+                               CASE WHEN v.expiry_height == 0 THEN NULL
+                                    ELSE v.expiry_height END) {dir} NULLS {nulls},
+                      v.txid {dir}
+             LIMIT :limit OFFSET :offset"
+        )
+    };
+    type Row = (
+        String,
+        Option<u32>,
+        Option<u32>,
+        i64,
+        Option<u64>,
+        Option<i64>,
+        Option<u32>,
+        Option<String>,
+    );
+    let display = |bytes: Vec<u8>| hex::encode(bytes.into_iter().rev().collect::<Vec<_>>());
+
+    for newest_first in [false, true] {
+        let sql = via_view(newest_first);
+        for (start_height, end_height) in [
+            (None, None),
+            (Some(150), None),
+            (None, Some(150)),
+            (Some(100), Some(250)),
+        ] {
+            for (limit, offset) in [
+                (None, 0),
+                (Some(1), 0),
+                (Some(1), 1),
+                (Some(1), 2),
+                (Some(2), 3),
+                (Some(3), 5),
+                (Some(4), 10),
+            ] {
+                for scope in [read::AccountScope::Any, read::AccountScope::Only(account)] {
+                    let q = read::TxQuery {
+                        start_height,
+                        end_height,
+                        offset,
+                        limit,
+                        newest_first,
+                        ..Default::default()
+                    };
+                    let mine: Vec<Row> = read::query_transactions(engine_dir, scope, &q)
+                        .unwrap()
+                        .into_iter()
+                        .map(|r| {
+                            (
+                                r.txid_hex,
+                                r.mined_height,
+                                r.expiry_height,
+                                r.account_balance_delta,
+                                r.fee_paid,
+                                r.block_time,
+                                r.tx_index,
+                                r.block_hash,
+                            )
+                        })
+                        .collect();
+                    let scope_account = match scope {
+                        read::AccountScope::Only(a) => Some(a.expose_uuid().as_bytes().to_vec()),
+                        _ => None,
+                    };
+                    let theirs: Vec<Row> = conn
+                        .prepare(&sql)
+                        .unwrap()
+                        .query_map(
+                            rusqlite::named_params! {
+                                ":start_height": start_height,
+                                ":end_height": end_height,
+                                ":scope_account": scope_account,
+                                ":limit": limit.map(i64::from).unwrap_or(-1),
+                                ":offset": offset,
+                            },
+                            |r| {
+                                Ok((
+                                    display(r.get("txid")?),
+                                    r.get("mined_height")?,
+                                    r.get("expiry_height")?,
+                                    r.get("account_balance_delta")?,
+                                    r.get::<_, Option<i64>>("fee_paid")?.map(|f| f as u64),
+                                    r.get("block_time")?,
+                                    r.get("tx_index")?,
+                                    r.get::<_, Option<Vec<u8>>>("block_hash")?.map(display),
+                                ))
+                            },
+                        )
+                        .unwrap()
+                        .map(|r| r.unwrap())
+                        .collect();
+                    assert_eq!(mine, theirs, "{q:?} under {scope:?}");
+                }
+            }
+        }
+    }
+
+    // The windows above compare against the view. The whole order is pinned outright too:
+    // height decides and the txid breaks the tie at 100, unmined transactions follow by expiry
+    // (250 from routing), no expiry sorts last, and transactions 8 and 9 are absent.
+    let order = |newest_first: bool| -> Vec<u8> {
+        let q = read::TxQuery {
+            newest_first,
+            ..Default::default()
+        };
+        read::query_transactions(engine_dir, read::AccountScope::Any, &q)
+            .unwrap()
+            .iter()
+            .map(|r| u8::from_str_radix(&r.txid_hex[..2], 16).unwrap())
+            .collect()
+    };
+    assert_eq!(order(false), vec![1, 2, 3, 4, 7, 5, 6]);
+    assert_eq!(order(true), vec![6, 5, 7, 4, 3, 2, 1]);
+    // `gettransaction` shares the record statement and must not find the disputed receipt either.
+    assert!(read::get_transaction(
+        net,
+        engine_dir,
+        read::AccountScope::Any,
+        &"08".repeat(32),
+        false
+    )
+    .unwrap()
+    .is_none());
+}
+
 /// A received transaction a reorg un-mined and the new chain never re-mined: truncation clears
 /// its mined height and leaves the shielded receipt for the rescan to re-observe, which never
 /// happens, and with `fetch_memos = false` nothing fetches the raw transaction, so its expiry

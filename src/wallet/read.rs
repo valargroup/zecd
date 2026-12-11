@@ -345,21 +345,24 @@ fn coinbase_zats(
 }
 
 /// The `(account, transaction)` pairs `v_transactions` emits a row for: every transaction in
-/// which an account received an output, or spent one of its own.
+/// which an account received an output, or spent one of its own. As in the view, an Ironwood
+/// receipt in `ironwood_one_time_disputed_receipts` is not a receipt.
 ///
 /// Counting them straight off the view means aggregating the whole wallet - the same cost the
 /// per-transaction reads used to pay (see [`TX_RECORD_SQL`]), and `getwalletinfo` pays it on
 /// every call, which is enough to keep a monitoring poll expensive on a large wallet. Reading
 /// the account and transaction columns out of the base tables instead lets each arm run off the
 /// per-pool `account_id` and `transaction_id` indexes, and the `UNION` supplies the same
-/// deduplication the view's `GROUP BY account_id, transaction_id` does. Pinned against the view
-/// by `regtest_tests::tx_count_matches_the_view_it_replaces`.
+/// deduplication the view's `GROUP BY account_id, transaction_id` does. [`tx_page_sql`] pages
+/// history over the same pairs. Pinned against the view by
+/// `regtest_tests::tx_count_matches_the_view_it_replaces`.
 pub(crate) const TX_INVOLVEMENT_SQL: &str = "
 SELECT account_id, transaction_id FROM sapling_received_notes
 UNION
 SELECT account_id, transaction_id FROM orchard_received_notes
 UNION
 SELECT account_id, transaction_id FROM ironwood_received_notes
+    WHERE id NOT IN (SELECT note_id FROM ironwood_one_time_disputed_receipts)
 UNION
 SELECT account_id, transaction_id FROM transparent_received_outputs
 UNION
@@ -791,7 +794,7 @@ macro_rules! expired_unmined_sql {
 /// The `expired_unmined_sql!` expression, for statements assembled at run time.
 const EXPIRED_UNMINED_SQL: &str = expired_unmined_sql!();
 
-/// Both history queries use the position recorded at rewind. Older wallets can also
+/// History rows use the position recorded at rewind. Older wallets can also
 /// identify a detached coinbase from its raw transaction when that payload was stored.
 macro_rules! detached_reward_columns {
     () => {
@@ -802,56 +805,36 @@ macro_rules! detached_reward_columns {
     };
 }
 
-/// The column list shared by [`list_transactions`] and [`get_transaction`]: `v_transactions`
-/// joined with the mining block's hash and the raw `transactions` row's `created` timestamp
-/// (set only for wallet-authored sends; stored as `yyyy-MM-dd HH:mm:ss.fffffffzzz`, which
-/// SQLite's date parser understands).
-const TX_COLS: &str = concat!(
-    "v.mined_height, v.txid, v.expiry_height, v.account_balance_delta,
-            v.fee_paid, v.block_time,
-            ",
-    expired_unmined_sql!(),
-    " AS expired_unmined, v.tx_index, ",
-    detached_reward_columns!(),
-    ",
-            b.hash AS block_hash,
-            t.id_tx AS id_tx,
-            CAST(strftime('%s', t.created) AS INTEGER) AS created_time"
-);
+/// `v_transactions.expiry_height` for the `transactions` row aliased `t`: the stored expiry,
+/// else the history expiry Ironwood routing recorded for the transaction.
+macro_rules! tx_expiry_sql {
+    () => {
+        "COALESCE(t.expiry_height, (SELECT history_expiry_height FROM ironwood_enhance_routing
+             WHERE transaction_id = t.id_tx AND route = 0))"
+    };
+}
 
-/// The matching source clause for [`TX_COLS`].
-const TX_FROM: &str = "FROM v_transactions v
-     LEFT JOIN blocks b ON b.height = v.mined_height
-     LEFT JOIN transactions t ON t.txid = v.txid";
-
-/// Parse one [`TX_COLS`] row into `(transactions.id_tx, TxRecord)` (outputs filled by callers,
-/// which pass that row id to [`load_outputs`]). The id rides on the row rather than being
-/// looked up per transaction because [`TX_FROM`] already joins `transactions`; it is `None`
-/// only if that join found nothing, which cannot happen for a row `v_transactions` produced
-/// (the view is built from `transactions`) but is typed honestly rather than unwrapped.
-fn tx_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Option<i64>, TxRecord)> {
+/// Parse one [`TX_RECORD_SQL`] row into a [`TxRecord`]. Callers fill its outputs from
+/// [`load_outputs`].
+fn tx_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TxRecord> {
     let txid: Vec<u8> = row.get("txid")?;
-    Ok((
-        // Absent from statements that already know the row id they selected by.
-        row.get::<_, Option<i64>>("id_tx").unwrap_or(None),
-        TxRecord {
-            mined_height: row.get("mined_height")?,
-            txid_hex: txid_display(&txid),
-            expiry_height: row.get("expiry_height")?,
-            account_balance_delta: row.get("account_balance_delta")?,
-            fee_paid: row.get::<_, Option<i64>>("fee_paid")?.map(|v| v as u64),
-            block_time: row.get("block_time")?,
-            expired_unmined: row.get("expired_unmined")?,
-            tx_index: row.get("tx_index")?,
-            detached_coinbase: is_detached_reward(row)?,
-            block_hash: row
-                .get::<_, Option<Vec<u8>>>("block_hash")?
-                .map(|h| txid_display(&h)),
-            created_time: row.get("created_time")?,
-            outputs: Vec::new(),
-            raw: None,
-        },
-    ))
+    Ok(TxRecord {
+        mined_height: row.get("mined_height")?,
+        txid_hex: txid_display(&txid),
+        expiry_height: row.get("expiry_height")?,
+        account_balance_delta: row.get("account_balance_delta")?,
+        fee_paid: row.get::<_, Option<i64>>("fee_paid")?.map(|v| v as u64),
+        block_time: row.get("block_time")?,
+        expired_unmined: row.get("expired_unmined")?,
+        tx_index: row.get("tx_index")?,
+        detached_coinbase: is_detached_reward(row)?,
+        block_hash: row
+            .get::<_, Option<Vec<u8>>>("block_hash")?
+            .map(|h| txid_display(&h)),
+        created_time: row.get("created_time")?,
+        outputs: Vec::new(),
+        raw: None,
+    })
 }
 
 /// A rewind recorded locally or a retained raw coinbase can identify an orphaned reward.
@@ -891,6 +874,8 @@ fn raw_is_coinbase(raw: rusqlite::types::ValueRef<'_>) -> bool {
 /// except where the view's is NULL (an orphaned receipt). `account_balance_delta`
 /// is the view's `SUM(notes.value)` over the same `notes` relation: outputs the account
 /// received in this transaction, positive, and outputs of the account spent by it, negative.
+/// Like the view it leaves out an Ironwood receipt the wallet disputed, and it reads
+/// `expiry_height` through `tx_expiry_sql!`.
 /// The `involved` count is what makes the row exist at all: `v_transactions` only emits a
 /// transaction for an account that received or spent in it, so a transaction stored but not the
 /// account's - a foreign unmined transaction the mempool path recorded, say - must still read
@@ -901,8 +886,9 @@ fn raw_is_coinbase(raw: rusqlite::types::ValueRef<'_>) -> bool {
 /// which was only well defined because a conventional wallet holds exactly one account; summing
 /// agrees with it there and is at least deterministic on a shard database.
 ///
-/// Pinned against the view by
-/// `regtest_tests::transaction_record_matches_the_view_it_replaces`.
+/// [`query_transactions`] runs this for each row of a page, scoped to that row's account.
+/// Pinned against the view by `regtest_tests::transaction_record_matches_the_view_it_replaces`
+/// and `regtest_tests::query_transactions_matches_the_view_it_replaces`.
 pub(crate) const TX_RECORD_SQL: &str = concat!(
     "
 WITH notes AS (
@@ -912,6 +898,7 @@ WITH notes AS (
         SELECT account_id, value FROM orchard_received_notes WHERE transaction_id = :id_tx
         UNION ALL
         SELECT account_id, value FROM ironwood_received_notes WHERE transaction_id = :id_tx
+            AND id NOT IN (SELECT note_id FROM ironwood_one_time_disputed_receipts)
         UNION ALL
         SELECT account_id, value_zat AS value FROM transparent_received_outputs
             WHERE transaction_id = :id_tx
@@ -946,7 +933,9 @@ mine AS (
 )
 SELECT t.mined_height AS mined_height,
        t.txid AS txid,
-       t.expiry_height AS expiry_height,
+       ",
+    tx_expiry_sql!(),
+    " AS expiry_height,
        t.fee AS fee_paid,
        t.tx_index AS tx_index, ",
     detached_reward_columns!(),
@@ -993,41 +982,47 @@ pub struct TxQuery {
     pub omit_memos: bool,
 }
 
-/// The statement [`query_transactions`] runs, for the requested direction. Extracted (with
-/// [`LOAD_OUTPUTS_SQL`]) so the ordering tests run this exact text against a fixture schema;
-/// the ordering contract is documented on [`query_transactions`].
+/// The statement [`query_transactions`] picks its page with, for the requested direction: the
+/// `(account, transaction)` pairs of [`TX_INVOLVEMENT_SQL`], filtered and ordered as
+/// [`query_transactions`] documents. It reads no aggregate. Paging `v_transactions` aggregated
+/// the whole history on every call, which took `listtransactions count=10` 80 seconds and about
+/// 4 GB of temporary files on a 64,521-transaction wallet. This takes a fifth of a second there.
 ///
 /// The `txid` tiebreak follows `sort_height`'s direction, so reversing the query reverses the
 /// whole transaction-level order rather than interleaving a descending height with an ascending
 /// txid.
-fn tx_query_sql(newest_first: bool) -> String {
-    let account = scope_by_uuid("v.account_uuid");
+fn tx_page_sql(newest_first: bool) -> String {
+    let account = scope_by_uuid("a.uuid");
     let order = if newest_first {
-        "ORDER BY sort_height DESC NULLS FIRST, v.txid DESC"
+        "ORDER BY sort_height DESC NULLS FIRST, t.txid DESC"
     } else {
-        "ORDER BY sort_height ASC NULLS LAST, v.txid ASC"
+        "ORDER BY sort_height ASC NULLS LAST, t.txid ASC"
     };
     format!(
-        "SELECT {TX_COLS},
-            COALESCE(
-                v.mined_height,
-                CASE WHEN v.expiry_height == 0 THEN NULL ELSE v.expiry_height END
-            ) AS sort_height
-         {TX_FROM}
-         WHERE (:start_height IS NULL OR v.mined_height >= :start_height
-                OR (v.mined_height IS NULL AND :end_height IS NULL))
-           AND (:end_height IS NULL OR v.mined_height < :end_height)
+        "SELECT a.uuid AS account_uuid, t.id_tx AS id_tx,
+                COALESCE(t.mined_height, NULLIF({expiry}, 0)) AS sort_height
+         FROM ({TX_INVOLVEMENT_SQL}) i
+         JOIN transactions t ON t.id_tx = i.transaction_id
+         JOIN accounts a ON a.id = i.account_id
+         WHERE (:start_height IS NULL OR t.mined_height >= :start_height
+                OR (t.mined_height IS NULL AND :end_height IS NULL))
+           AND (:end_height IS NULL OR t.mined_height < :end_height)
            AND {account}
          {order}
-         LIMIT :limit OFFSET :offset"
+         LIMIT :limit OFFSET :offset",
+        expiry = tx_expiry_sql!(),
     )
 }
 
 /// Transactions matching `q`, each with its outputs. The WHERE clause mirrors zcashd's
 /// height predicate (`rpcwallet.cpp` `listsinceblock`/`listreceivedbyaddress` range), and the
 /// `sort_height` ordering (mined height, else a non-zero expiry height) matches what
-/// [`list_transactions`] used before pagination moved into SQL. [`load_outputs`] stays per-tx
-/// but is now bounded by `limit`, not the whole wallet.
+/// [`list_transactions`] used before pagination moved into SQL.
+///
+/// [`tx_page_sql`] picks the page, then [`TX_RECORD_SQL`] and [`load_outputs`] read each of its
+/// transactions, so a call costs about what its page does. The rows are the ones
+/// `v_transactions` gave, one per account that had a part in the transaction, as pinned by
+/// `regtest_tests::query_transactions_matches_the_view_it_replaces`.
 ///
 /// # Ordering
 ///
@@ -1050,28 +1045,35 @@ pub fn query_transactions(
     q: &TxQuery,
 ) -> anyhow::Result<Vec<TxRecord>> {
     let conn = open_conn(engine_dir)?;
-    let mut stmt = conn.prepare(&tx_query_sql(q.newest_first))?;
-    let rows = stmt.query_map(
-        named_params! {
-            ":start_height": q.start_height,
-            ":end_height": q.end_height,
-            ":scope_account": scope.param(),
-            // LIMIT -1 means "no limit" in SQLite.
-            ":limit": q.limit.map(i64::from).unwrap_or(-1),
-            ":offset": q.offset,
-        },
-        tx_from_row,
-    )?;
-    let mut pending: Vec<(Option<i64>, TxRecord)> = Vec::new();
-    for r in rows {
-        pending.push(r?);
-    }
-    let mut records = Vec::with_capacity(pending.len());
-    for (id_tx, mut rec) in pending {
-        if let Some(id_tx) = id_tx {
-            rec.outputs = load_outputs(&conn, scope, id_tx, q.omit_memos)?;
+    // One snapshot for the page and its rows, so a sync commit between the statements can't
+    // move a transaction across a page boundary.
+    let snapshot = conn.unchecked_transaction()?;
+    let page = {
+        let mut stmt = snapshot.prepare(&tx_page_sql(q.newest_first))?;
+        let rows = stmt.query_map(
+            named_params! {
+                ":start_height": q.start_height,
+                ":end_height": q.end_height,
+                ":scope_account": scope.param(),
+                // LIMIT -1 means "no limit" in SQLite.
+                ":limit": q.limit.map(i64::from).unwrap_or(-1),
+                ":offset": q.offset,
+            },
+            |row| {
+                Ok((
+                    row.get::<_, Uuid>("account_uuid")?,
+                    row.get::<_, i64>("id_tx")?,
+                ))
+            },
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut records = Vec::with_capacity(page.len());
+    for (account, id_tx) in page {
+        if let Some(mut rec) = tx_record(&snapshot, id_tx, Some(account))? {
+            rec.outputs = load_outputs(&snapshot, scope, id_tx, q.omit_memos)?;
+            records.push(rec);
         }
-        records.push(rec);
     }
     Ok(records)
 }
@@ -1234,19 +1236,9 @@ pub fn get_transaction(
     let Some(id_tx) = tx_row_id(&conn, &internal)? else {
         return Ok(None);
     };
-    let mut stmt = conn.prepare(TX_RECORD_SQL)?;
-    let mut rows = stmt.query(named_params! {":id_tx": id_tx, ":scope_account": scope.param()})?;
-    let Some(row) = rows.next()? else {
+    let Some(mut rec) = tx_record(&conn, id_tx, scope.param())? else {
         return Ok(None);
     };
-    // `v_transactions` emits no row for a transaction this account was not part of, and callers
-    // rely on that: a foreign unmined transaction the mempool path stored is not this wallet's
-    // history. Reproduce it rather than reporting an all-zero record.
-    if row.get::<_, i64>("involved")? == 0 {
-        return Ok(None);
-    }
-    let (_, mut rec) = tx_from_row(row)?;
-    drop(rows);
     rec.outputs = load_outputs(&conn, scope, id_tx, omit_memos)?;
     // Fetch the raw transaction bytes for `gettransaction.hex` via the public `WalletRead` API
     // (mirroring the actor's `do_get_raw_tx`) instead of reading librustzcash's internal
@@ -1257,6 +1249,27 @@ pub fn get_transaction(
         .ok()
         .and_then(|bytes| raw_tx_bytes(network, engine_dir, TxId::from_bytes(bytes)));
     Ok(Some(rec))
+}
+
+/// One transaction's [`TX_RECORD_SQL`] row for the `:scope_account` binding, without outputs.
+/// `None` when that account (unscoped, any account) had no part in the transaction.
+fn tx_record(
+    conn: &Connection,
+    id_tx: i64,
+    scope_account: Option<Uuid>,
+) -> anyhow::Result<Option<TxRecord>> {
+    let mut stmt = conn.prepare_cached(TX_RECORD_SQL)?;
+    let mut rows = stmt.query(named_params! {":id_tx": id_tx, ":scope_account": scope_account})?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    // `v_transactions` emits no row for a transaction this account was not part of, and callers
+    // rely on that: a foreign unmined transaction the mempool path stored is not this wallet's
+    // history. Reproduce it rather than reporting an all-zero record.
+    if row.get::<_, i64>("involved")? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(tx_from_row(row)?))
 }
 
 /// The `transactions.id_tx` row id for an internal-order txid, via the table's unique index on
@@ -2311,128 +2324,7 @@ fn transparent_scope_index(scope: TransparentKeyScope) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// A stand-in for the columns [`tx_query_sql`] reads. The real `v_transactions` is a
-    /// librustzcash view over a dozen tables, and materializing a wallet whose *view* yields a
-    /// same-height txid tie means minting real notes; the transaction-level ordering under test
-    /// is a property of the query text alone, so the fixture supplies the view columns directly
-    /// and the tests run the production SQL over it. The within-transaction output ordering is
-    /// tested against the real schema instead, in
-    /// `regtest_tests::load_outputs_sql_matches_the_view_it_replaces` - [`LOAD_OUTPUTS_SQL`]
-    /// reads base tables now, not a view a fixture can stand in for.
-    fn ordering_fixture() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE v_transactions (
-                 mined_height INTEGER, txid BLOB, expiry_height INTEGER,
-                 account_balance_delta INTEGER, fee_paid INTEGER, block_time INTEGER,
-                 expired_unmined BOOLEAN, tx_index INTEGER,
-                 -- Read by the [`AccountScope`] predicate the production SQL carries; the
-                 -- ordering tests bind `NULL` for it, which is the unscoped arm.
-                 account_uuid BLOB
-             );
-             CREATE TABLE blocks (height INTEGER, hash BLOB);
-             CREATE TABLE zecd_detached_rewards(txid BLOB PRIMARY KEY);
-             CREATE TABLE transactions (id_tx INTEGER, txid BLOB, created TEXT, raw BLOB, tx_index INTEGER,
-                 -- Read by the `expired_unmined` expression in TX_COLS.
-                 mined_height INTEGER, expiry_height INTEGER, target_height INTEGER,
-                 min_observed_height INTEGER);",
-        )
-        .unwrap();
-        conn
-    }
-
-    /// Insert a transaction whose txid is `byte` repeated, at `mined_height`.
-    fn put_tx(conn: &rusqlite::Connection, byte: u8, mined_height: Option<u32>) {
-        conn.execute(
-            "INSERT INTO v_transactions
-                 (mined_height, txid, expiry_height, account_balance_delta, fee_paid,
-                  block_time, expired_unmined, tx_index, account_uuid)
-             VALUES (?1, ?2, 0, 0, NULL, NULL, 0, NULL, NULL)",
-            rusqlite::params![mined_height, vec![byte; 32]],
-        )
-        .unwrap();
-    }
-
-    fn query_order(conn: &rusqlite::Connection, newest_first: bool) -> Vec<u8> {
-        let mut stmt = conn.prepare(&tx_query_sql(newest_first)).unwrap();
-        stmt.query_map(
-            named_params! {
-                ":start_height": None::<u32>,
-                ":end_height": None::<u32>,
-                ":scope_account": None::<Uuid>,
-                ":limit": -1i64,
-                ":offset": 0u32,
-            },
-            |row| Ok(row.get::<_, Vec<u8>>("txid")?[0]),
-        )
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect()
-    }
-
-    /// Transactions sharing a `sort_height` must come back in a deterministic txid order, in
-    /// both directions - the tie is what an incidental-order query leaves unpinned, and what
-    /// makes a `LIMIT`/`OFFSET` page boundary inside the tie unstable.
-    #[test]
-    fn same_height_transactions_are_ordered_by_txid() {
-        let conn = ordering_fixture();
-        // Inserted in an order that matches neither ascending nor descending txid, so passing
-        // cannot be an artifact of the fixture's insertion order.
-        put_tx(&conn, 0x02, Some(100));
-        put_tx(&conn, 0x03, Some(100));
-        put_tx(&conn, 0x01, Some(100));
-
-        assert_eq!(query_order(&conn, false), vec![0x01, 0x02, 0x03]);
-        // `newest_first` reverses the height and txid keys together.
-        assert_eq!(query_order(&conn, true), vec![0x03, 0x02, 0x01]);
-    }
-
-    /// The txid key is strictly *secondary*: height still decides, and unmined transactions
-    /// keep their NULLS LAST / NULLS FIRST placement rather than sorting among mined ones.
-    #[test]
-    fn txid_tiebreak_does_not_disturb_height_ordering() {
-        let conn = ordering_fixture();
-        put_tx(&conn, 0xFF, Some(100));
-        put_tx(&conn, 0x01, Some(200));
-        put_tx(&conn, 0x05, None);
-
-        assert_eq!(query_order(&conn, false), vec![0xFF, 0x01, 0x05]);
-        assert_eq!(query_order(&conn, true), vec![0x05, 0x01, 0xFF]);
-    }
-
-    /// Pagination across a height tie must compose: consecutive `LIMIT 1` pages walking a
-    /// three-way tie visit each transaction exactly once. Without the txid key each page is
-    /// independently free to reorder the tie, so a row can repeat on one page and be skipped
-    /// on the next - silent duplication/loss for a paginating consumer.
-    #[test]
-    fn pagination_across_a_height_tie_visits_each_transaction_once() {
-        let conn = ordering_fixture();
-        put_tx(&conn, 0x02, Some(100));
-        put_tx(&conn, 0x03, Some(100));
-        put_tx(&conn, 0x01, Some(100));
-
-        let mut stmt = conn.prepare(&tx_query_sql(false)).unwrap();
-        let mut seen = Vec::new();
-        for offset in 0..3u32 {
-            let page: Vec<u8> = stmt
-                .query_map(
-                    named_params! {
-                        ":start_height": None::<u32>,
-                        ":end_height": None::<u32>,
-                        ":limit": 1i64,
-                        ":offset": offset,
-                    },
-                    |row| Ok(row.get::<_, Vec<u8>>("txid")?[0]),
-                )
-                .unwrap()
-                .map(|r| r.unwrap())
-                .collect();
-            seen.extend(page);
-        }
-        assert_eq!(seen, vec![0x01, 0x02, 0x03]);
-    }
-
-    /// The `created_time` expression in [`super::TX_COLS`] must parse rusqlite's
+    /// The `created_time` expression in [`super::TX_RECORD_SQL`] must parse rusqlite's
     /// `OffsetDateTime` encoding (`yyyy-MM-dd HH:mm:ss.fffffffzzz`, what librustzcash stores
     /// in `transactions.created`), honoring the offset, and yield NULL for NULL input.
     #[test]
