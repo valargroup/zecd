@@ -47,7 +47,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 # Auth. hmac+sha2 implement Bitcoin Core's salted `rpcauth` scheme (HMAC-SHA256).
 #
 # base64/hmac/sha2/ripemd are held at the versions the rest of the tree already compiles
-# (`age` and `zcash_client_backend` on base64 0.22, the whole librustzcash stack on the
+# (`tonic` and `zcash_client_backend` on base64 0.22, the whole librustzcash stack on the
 # RustCrypto 0.10/0.12 generation). Newer majors exist - base64 0.23, hmac 0.13, sha2 0.11,
 # ripemd 0.2 - but taking them here would compile a second copy of each for zecd's own two
 # call sites without changing any behaviour, so they stay in lockstep instead.
@@ -75,10 +75,11 @@ hex = "0.4"
 # age 0.12 (from 0.11) is what retired the tree's last `[patch.crates-io]`: it depends on
 # i18n-embed-fl 0.10, which carries the deterministic-argument-order fix that the vendored
 # 0.9.4 used to backport for the reproducible Docker builds. It also adds the age v2 hybrid
-# recipient types, so hpke/ml-kem/p256/sha3 arrive as non-optional transitive dependencies;
-# the x25519 and scrypt formats zecd writes are unchanged, so existing `keys.toml` files
-# decrypt exactly as before.
-age = { version = "0.12", features = ["armor"] }
+# recipient types, so hpke/ml-kem/p256/sha3 arrive as non-optional transitive dependencies.
+# age 0.13 moves to curve25519-dalek 5 and p256 0.14, and deprecates X25519 for new keys (see
+# `wallet::keys::generate_identity`). The x25519 and scrypt formats zecd writes are unchanged,
+# so existing `keys.toml` files decrypt exactly as before.
+age = { version = "0.13", features = ["armor"] }
 bip0039 = { version = "0.14", features = ["std", "all-languages"] }
 # secrecy 0.8, not 0.10: `SecretVec` crosses into librustzcash's seed APIs, which are on 0.8.
 secrecy = "0.8"

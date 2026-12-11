@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(st.network, ZNetwork::Test);
         assert_eq!(u32::from(st.birthday), 7);
         // Nothing to decrypt: the seed accessors yield None rather than erroring.
-        let identity = age::x25519::Identity::generate();
+        let identity = crate::wallet::keys::generate_identity();
         assert!(st
             .decrypt_seed(std::iter::once(&identity as &dyn age::Identity))
             .unwrap()
@@ -452,7 +452,7 @@ mod tests {
     fn identity_wallet_is_not_marked_encrypted() {
         let dir = tempfile::tempdir().unwrap();
         let kp = keys_path(dir.path());
-        let identity = age::x25519::Identity::generate();
+        let identity = crate::wallet::keys::generate_identity();
         let recipient = identity.to_public();
         let mnemonic = <Mnemonic<English>>::from_phrase(PHRASE).unwrap();
         WalletStore::init_with_mnemonic(

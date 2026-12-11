@@ -1,0 +1,16 @@
+mnemonic = """
+-----BEGIN AGE ENCRYPTED FILE-----
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBxRzJjVmEvT1pmTFRLMnpC
+TDFVRzZ3IDE0ClBhRUtWN1hrc0Q4ZFNWVEQ0bUE2Y0NNejduSUZxYitRWXl6dGZN
+a3F4UTQKLS0tIGR0bmxWcHROYmMyRWY0N2UzRkQ2eFhSVnNHUkcyZ3VLOG1xWXdr
+dWFnN1EKqW3NtzT64XmOge3wSKs+aElz6dse3zS5rlP8AvTGgMQtkx9kCft3TPjb
+utg8ZdfqDW4kuscP+A0osUyeTjXl9d+0YIdX9MMhW6ySYI+oqlXc+oADHTzQnLIQ
+Rah/bIF+6WRMWwiBdU23fzrIXb09af3CMGVveSDde4wIwe7dbk/4ODhkEsDgi3c/
+GWS247FrPFNw0TqV+KLSbp8Xjsh0irScTbKK4KsA2jBsYJy+11pL1okBhksVqQG0
+s2npAtw=
+-----END AGE ENCRYPTED FILE-----
+"""
+network = "test"
+birthday = 1
+encryption = "passphrase"
+ufvk = "uviewtest1fixtureplaceholder"
