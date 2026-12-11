@@ -71,8 +71,9 @@ impl ZNetwork {
     pub fn protocol_version(&self) -> u32 {
         use NetworkUpgrade::*;
         // Newest first; the first one this network schedules decides.
-        const NEWEST_FIRST: [NetworkUpgrade; 11] = [
-            Nu7, Nu6_3, Nu6_2, Nu6_1, Nu6, Nu5, Canopy, Heartwood, Blossom, Sapling, Overwinter,
+        const NEWEST_FIRST: [NetworkUpgrade; 12] = [
+            Nu8, Nu7, Nu6_3, Nu6_2, Nu6_1, Nu6, Nu5, Canopy, Heartwood, Blossom, Sapling,
+            Overwinter,
         ];
         let mainnet = matches!(self, ZNetwork::Main);
         let Some(newest) = NEWEST_FIRST
@@ -82,6 +83,7 @@ impl ZNetwork {
             return 170_002;
         };
         let (main, test) = match newest {
+            Nu8 => (170_210, 170_200),
             Nu7 => (170_190, 170_180),
             Nu6_3 => (170_160, 170_160),
             Nu6_2 => (170_150, 170_150),
@@ -103,7 +105,7 @@ impl ZNetwork {
 }
 
 /// Every network upgrade this build knows, oldest first.
-pub const NETWORK_UPGRADES: [NetworkUpgrade; 11] = [
+pub const NETWORK_UPGRADES: [NetworkUpgrade; 12] = [
     NetworkUpgrade::Overwinter,
     NetworkUpgrade::Sapling,
     NetworkUpgrade::Blossom,
@@ -115,6 +117,7 @@ pub const NETWORK_UPGRADES: [NetworkUpgrade; 11] = [
     NetworkUpgrade::Nu6_2,
     NetworkUpgrade::Nu6_3,
     NetworkUpgrade::Nu7,
+    NetworkUpgrade::Nu8,
 ];
 
 /// An upgrade's display name as zcashd and zebra spell it in `getblockchaininfo.upgrades`
@@ -132,6 +135,7 @@ pub fn upgrade_name(nu: NetworkUpgrade) -> &'static str {
         NetworkUpgrade::Nu6_2 => "NU6.2",
         NetworkUpgrade::Nu6_3 => "NU6.3",
         NetworkUpgrade::Nu7 => "NU7",
+        NetworkUpgrade::Nu8 => "NU8",
     }
 }
 
@@ -234,6 +238,8 @@ pub fn regtest() -> ZNetwork {
         nu6_2: nu62,
         nu6_3: nu63,
         nu7,
+        // NU8 is not scheduled on regtest.
+        nu8: None,
     })
 }
 
@@ -312,11 +318,11 @@ mod tests {
         }
     }
 
-    /// The reported protocol version follows the newest upgrade this build schedules: NU7 on
-    /// both public networks, which ZIP 204 numbers differently (170180 testnet, 170190 mainnet).
+    /// The reported protocol version follows the newest upgrade this build schedules: NU8 on
+    /// testnet (170200) and NU7 on mainnet (170190), the numbers ZIP 204 assigns.
     #[test]
     fn protocol_version_follows_the_newest_scheduled_upgrade() {
-        assert_eq!(ZNetwork::Test.protocol_version(), 170_180);
+        assert_eq!(ZNetwork::Test.protocol_version(), 170_200);
         assert_eq!(ZNetwork::Main.protocol_version(), 170_190);
 
         let h = |n| Some(BlockHeight::from_u32(n));
@@ -333,6 +339,7 @@ mod tests {
                 nu6_2: h(4),
                 nu6_3,
                 nu7,
+                nu8: None,
             })
         };
         // Regtest takes testnet's numbers, and an upgrade it does not schedule does not count.
@@ -368,6 +375,7 @@ mod tests {
             nu6_2: h(4),
             nu6_3: h(8),
             nu7: None,
+            nu8: None,
         });
         let names: Vec<_> = scheduled_upgrades(&without_nu7)
             .into_iter()

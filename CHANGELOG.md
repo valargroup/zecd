@@ -7,6 +7,21 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.12.0-rc1] - 2026-12-11
+
+Supports NU8, which activated on Testnet at block 4,726,000. Earlier releases stop
+syncing Testnet at that block. Mainnet has no NU8 height yet.
+
+The first start migrates the wallet database, and earlier releases cannot open it
+afterwards. Back up the data directory before upgrading.
+
+### Changed
+- Moved to the Zakura wallet layer 0.2.0-alpha.1 and Common 7.0.0-alpha.5, which schedule
+  NU8 and read its v7 transactions. Both are pinned to unreleased git revisions of
+  zakura-core/wallet-libraries and zakura-core/common until they publish NU8 support.
+- `getnetworkinfo` reports protocol version 170200 on Testnet, the version ZIP 204 assigns
+  to NU8 there.
+
 ## [0.11.0] - 2026-11-26
 
 First Valargroup release of zecd, with mining-pool support for Zebra and Zakura.

@@ -63,6 +63,9 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# No git sources: the whole librustzcash/ironwood set (including shardtree +
-# incrementalmerkletree) now resolves from crates.io, so there is no `allow-git`
-# exception to carry. Re-add one only if a dependency ever needs a git pin again.
+# NU8 support is only in the unreleased Zakura wallet layer, pinned through
+# `[patch.crates-io]` in Cargo.toml. Drop these once both repos publish it.
+allow-git = [
+  "https://github.com/zakura-core/common.git",
+  "https://github.com/zakura-core/wallet-libraries.git",
+]
