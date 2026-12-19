@@ -467,6 +467,45 @@ pub(crate) async fn z_getaddressforaccount(
     let handle = state.registry.get(wallet)?.clone();
 
     let account = parse_account_arg(req.param(0))?;
+    if req.param(1) == Some(&json!(["pq"])) {
+        use zakura_pq_keys::PqProfile;
+        if !handle.transparent_enabled {
+            return Err(RpcError::invalid_parameter(
+                "set [pools] transparent = true for PQ mining",
+            ));
+        }
+        if parse_diversifier_index_arg(req.param(2))?
+            .is_some_and(|i| i != DiversifierIndex::from(0u32))
+        {
+            return Err(RpcError::invalid_parameter(
+                "the PQ mining receiver uses index 0",
+            ));
+        }
+        let profile = match req.param(3) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s == "regular" => Some(PqProfile::Regular),
+            Some(Value::String(s)) if s == "high-volume" => Some(PqProfile::HighVolume),
+            _ => {
+                return Err(RpcError::invalid_parameter(
+                    "expected regular or high-volume",
+                ))
+            }
+        };
+        let allow_reuse = match req.param(4) {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(agree)) => *agree,
+            _ => return Err(RpcError::invalid_parameter("allow_reuse must be a boolean")),
+        };
+        let address = handle.pq_mining_address(profile, allow_reuse).await?;
+        return Ok(
+            json!({"account":account,"diversifier_index":0,"receiver_types":["pq"],"address":address}),
+        );
+    }
+    if req.param(3).is_some() || req.param(4).is_some() {
+        return Err(RpcError::invalid_parameter(
+            "key mode and reuse consent apply only to a PQ receiver",
+        ));
+    }
     let request = parse_receiver_types_array(req.param(1), &handle)?;
     let diversifier_index = parse_diversifier_index_arg(req.param(2))?;
 
@@ -703,7 +742,33 @@ pub(crate) fn getbalance(
 ///   can actually spend. Transparent funds are never counted, even for a UA carrying a
 ///   transparent receiver. `minconf` follows `getbalance` (omitted keeps the wallet's policy).
 /// - Any other address: zcashd's `-5`.
-pub(crate) fn z_getbalance(
+pub(crate) async fn z_getbalance(
+    state: &AppState,
+    wallet: Option<&str>,
+    req: &RpcRequest,
+) -> Result<Value, RpcError> {
+    let addr = req.require_str(0, "z_getbalance requires an address")?;
+    let handle = state.registry.get(wallet)?.clone();
+    if matches!(crate::address::decode_on_network(&handle.network,addr),Some(zcash_keys::address::Address::Unified(ua)) if ua.pq_transparent().is_some())
+    {
+        let min = depth_param(req.param(1), "minconf", 1)?;
+        if min < 0 || !handle.transparent_enabled {
+            return Err(RpcError::invalid_parameter(
+                "PQ balance requires transparent addresses and nonnegative minconf",
+            ));
+        }
+        let receipts = handle.pq_receipts(Some(addr.to_owned()), None).await?;
+        let amount = receipts
+            .iter()
+            .filter(|r| r.mature_reward() && i64::from(r.confirmations) >= min)
+            .map(|r| r.amount)
+            .sum();
+        return Ok(zats_to_value(amount));
+    }
+    super::blocking(|| standard_z_balance(state, wallet, req))
+}
+
+fn standard_z_balance(
     state: &AppState,
     wallet: Option<&str>,
     req: &RpcRequest,
@@ -2214,8 +2279,23 @@ pub(crate) async fn gettransaction(
         handle.account_scope(),
         txid,
         !handle.fetch_memos,
-    )?
-    .ok_or_else(|| RpcError::invalid_address_or_key("Invalid or non-wallet transaction id"))?;
+    )?;
+    let Some(rec) = rec else {
+        if handle.transparent_enabled && txid.len() == 64 && hex::decode(txid).is_ok() {
+            let entries = handle.pq_receipts(None, Some(txid.to_owned())).await?;
+            if let Some(first) = entries.first() {
+                let total = entries.iter().map(|item| item.amount).sum();
+                let details: Vec<_> = entries.iter().map(pq_entry).collect();
+                return Ok(
+                    json!({"txid":txid, "amount": zats_to_value(total), "confirmations": first.confirmations,
+                    "generated":first.generated,"details":[],"pqdetails":details}),
+                );
+            }
+        }
+        return Err(RpcError::invalid_address_or_key(
+            "Invalid or non-wallet transaction id",
+        ));
+    };
 
     let confirmations = tx_confirmations(&st, &rec);
     let details = gettransaction_details(&handle.network, &rec, confirmations);
@@ -3039,6 +3119,11 @@ pub(crate) async fn z_shieldcoinbase(
         crate::wallet::ShieldCoinbaseFrom::AnyTaddr
     } else {
         match crate::address::decode_on_network(&handle.network, fromaddress) {
+            Some(zcash_keys::address::Address::Unified(ua))
+                if ua.pq_transparent().is_some() && handle.transparent_enabled =>
+            {
+                crate::wallet::ShieldCoinbaseFrom::Pq(fromaddress.to_owned())
+            }
             Some(zcash_keys::address::Address::Transparent(t)) => {
                 crate::wallet::ShieldCoinbaseFrom::Address(t)
             }
@@ -3725,6 +3810,64 @@ pub(crate) async fn walletlock(state: &AppState, wallet: Option<&str>) -> Result
     let handle = state.registry.get(wallet)?.clone();
     handle.lock().await?;
     Ok(Value::Null)
+}
+
+fn pq_entry(r: &crate::wallet::PqReceipt) -> Value {
+    let category = if !r.generated {
+        "receive"
+    } else if r.mature_reward() {
+        "generate"
+    } else {
+        "immature"
+    };
+    json!({
+        "pool":"pq", "address":r.address, "txid":r.txid.to_string(),
+        "outindex":r.index, "vout":r.index, "amountZat":r.amount,
+        "amount":zats_to_value(r.amount), "generated":r.generated,
+        "category":category, "confirmations":r.confirmations, "spendable":r.mature_reward()
+    })
+}
+
+/// Indexed PQ mining receipts. Require an explicit address so an unfiltered
+/// request never silently reports a partial wallet balance.
+pub(crate) async fn z_listunspent(
+    state: &AppState,
+    wallet: Option<&str>,
+    req: &RpcRequest,
+) -> Result<Value, RpcError> {
+    let handle = state.registry.get(wallet)?.clone();
+    let depth = |i, default| match req.param(i) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_u64().ok_or_else(|| {
+            RpcError::invalid_parameter("confirmation depth must be a nonnegative integer")
+        }),
+    };
+    let min = depth(0, 1)?;
+    let max = depth(1, 9_999_999)?;
+    if min > max || !matches!(req.param(2), None | Some(Value::Null | Value::Bool(false))) {
+        return Err(RpcError::invalid_parameter(
+            "expected minconf <= maxconf and includeWatchonly=false",
+        ));
+    }
+    let Some([Value::String(addr)]) = req.param(3).and_then(Value::as_array).map(Vec::as_slice)
+    else {
+        return Err(RpcError::invalid_parameter(
+            "z_listunspent requires one PQ mining address",
+        ));
+    };
+    if !handle.transparent_enabled {
+        return Err(RpcError::invalid_parameter(
+            "enable transparent addresses for PQ mining",
+        ));
+    }
+    let entries = handle.pq_receipts(Some(addr.clone()), None).await?;
+    Ok(Value::Array(
+        entries
+            .iter()
+            .filter(|r| (min..=max).contains(&u64::from(r.confirmations)))
+            .map(pq_entry)
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

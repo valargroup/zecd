@@ -1330,6 +1330,8 @@ fn unmined_raw_txs_sql(network: &ZNetwork) -> String {
                          WHERE s.transaction_id = t.id_tx)
               OR EXISTS (SELECT 1 FROM ironwood_received_note_spends s
                          WHERE s.transaction_id = t.id_tx)
+              OR EXISTS (SELECT 1 FROM sent_notes s
+                         WHERE s.transaction_id = t.id_tx AND s.from_account_id IS NOT NULL)
               OR EXISTS (SELECT 1 FROM transparent_received_output_spends s
                          WHERE s.transaction_id = t.id_tx))"
     )
@@ -1907,6 +1909,19 @@ pub fn is_mine(network: ZNetwork, engine_dir: &Path, scope: AccountScope, addr: 
     let decoded = crate::address::decode_on_network(&network, addr);
     for account in ids {
         // (1) Recorded-address fast path.
+        if let Some(zcash_keys::address::Address::Unified(ua)) = &decoded {
+            if let Some((scheme, commitment)) = ua.pq_transparent() {
+                let receiver =
+                    zcash_client_backend::pq_transparent::PqTransparentReceiver::from_commitment(
+                        network.network_type(),
+                        scheme,
+                        *commitment,
+                    );
+                return receiver.address() == addr
+                    && pq_mining_key(engine_dir, account)
+                        .is_ok_and(|key| key.commitment == *commitment);
+            }
+        }
         if let Ok(list) = db.list_addresses(account) {
             if list
                 .iter()
@@ -2316,6 +2331,29 @@ fn transparent_scope_index(scope: TransparentKeyScope) -> Option<u32> {
         s if s == TransparentKeyScope::EPHEMERAL => Some(2),
         _ => None,
     }
+}
+
+/// Public material for external key zero. The provisioning API verifies the seed,
+/// account and profile before it commits the key to this wallet.
+pub(super) struct MiningKey {
+    pub fingerprint: [u8; 32],
+    pub public_key: [u8; 40],
+    pub commitment: [u8; 32],
+}
+
+pub(super) fn pq_mining_key(engine_dir: &Path, account: AccountUuid) -> anyhow::Result<MiningKey> {
+    Ok(open_conn(engine_dir)?.query_row(
+        "SELECT a.hd_seed_fingerprint,k.public_key,k.commitment FROM pq_transparent_keys k
+         JOIN accounts a ON a.id=k.account_id WHERE a.uuid=?1 AND k.scope=0 AND k.key_index=0",
+        [account.expose_uuid()],
+        |r| {
+            Ok(MiningKey {
+                fingerprint: r.get(0)?,
+                public_key: r.get(1)?,
+                commitment: r.get(2)?,
+            })
+        },
+    )?)
 }
 
 #[cfg(test)]
@@ -2785,6 +2823,7 @@ mod tests {
              CREATE TABLE orchard_received_note_spends (transaction_id INTEGER);
              CREATE TABLE ironwood_received_note_spends (transaction_id INTEGER);
              CREATE TABLE transparent_received_output_spends (transaction_id INTEGER);
+             CREATE TABLE sent_notes (transaction_id INTEGER, from_account_id INTEGER);
              -- An unmined, unexpired transaction that spends one ironwood note and nothing else.
              INSERT INTO transactions (id_tx, txid, raw, mined_height, expiry_height)
                  VALUES (1, X'0011', X'beef', NULL, 500);

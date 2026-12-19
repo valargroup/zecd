@@ -32,6 +32,7 @@ use zcash_client_backend::fees::{
     standard::MultiOutputChangeStrategy, DustOutputPolicy, SplitPolicy, StandardFeeRule,
     TransactionBalance,
 };
+mod pq_mining;
 use zcash_client_backend::pq_transparent::payment as pq_payment;
 use zcash_client_backend::proposal::{Proposal, ShieldedInputs};
 use zcash_client_backend::proto::service;
@@ -5210,6 +5211,20 @@ impl WalletActor {
                 let res = self.get_new_address(account, request);
                 let _ = reply.send(res);
             }
+            WalletCommand::PqMiningAddress {
+                profile,
+                allow_reuse,
+                reply,
+            } => {
+                let _ = reply.send(self.pq_mining_address(profile, allow_reuse).await);
+            }
+            WalletCommand::PqReceipts {
+                address,
+                txid,
+                reply,
+            } => {
+                let _ = reply.send(self.pq_receipts(address, txid).await);
+            }
             WalletCommand::GetAddressForAccount {
                 account,
                 request,
@@ -5294,7 +5309,7 @@ impl WalletActor {
                 let _ = reply.send(res);
             }
             WalletCommand::ExecuteShieldCoinbase { proposal, reply } => {
-                let res = self.do_execute_shield_coinbase(*proposal).await;
+                let res = self.do_execute_shield_coinbase(proposal).await;
                 let _ = reply.send(res);
             }
             WalletCommand::ProposeMergeToAddress {
@@ -7122,6 +7137,14 @@ impl WalletActor {
             .get_transparent_receivers(account_id, true, true)
             .map_err(RpcError::database_internal)?;
         let from_addrs: Vec<TransparentAddress> = match from {
+            crate::wallet::ShieldCoinbaseFrom::Pq(address) => {
+                if memo.is_some() {
+                    return Err(RpcError::invalid_parameter(
+                        "PQ shielding does not support a memo",
+                    ));
+                }
+                return self.propose_pq_shield(address, to_address, limit).await;
+            }
             crate::wallet::ShieldCoinbaseFrom::AnyTaddr => receivers.keys().copied().collect(),
             crate::wallet::ShieldCoinbaseFrom::Address(t) => {
                 if !receivers.contains_key(&t) {
@@ -7238,7 +7261,7 @@ impl WalletActor {
         };
 
         Ok(crate::wallet::ShieldCoinbasePlan {
-            proposal,
+            proposal: crate::wallet::CoinbaseProposal::Legacy(Box::new(proposal)),
             shielding_utxos,
             shielding_value,
             remaining_utxos: eligible_count.saturating_sub(shielding_utxos),
@@ -7253,9 +7276,17 @@ impl WalletActor {
     /// coinbase shielding is rare enough that the per-send proving-key rebuild is acceptable.
     async fn do_execute_shield_coinbase(
         &mut self,
-        proposal: Proposal<StandardFeeRule, Infallible>,
+        proposal: crate::wallet::CoinbaseProposal,
     ) -> Result<TxId, RpcError> {
         self.relock_if_expired();
+        let proposal = match proposal {
+            crate::wallet::CoinbaseProposal::Legacy(p) => *p,
+            crate::wallet::CoinbaseProposal::Pq {
+                address,
+                destination,
+                inputs,
+            } => return self.execute_pq_shield(address, destination, inputs).await,
+        };
         let account_index = self.account_index.ok_or_else(private_keys_disabled)?;
         let usk = seed_guard(&self.seed).derive_usk(self.network, account_index)?;
 

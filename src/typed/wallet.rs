@@ -410,6 +410,19 @@ pub struct ZAddressForAccount {
     pub address: String,
 }
 
+/// A mined output to the requested PQ mining address.
+#[non_exhaustive]
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PqUnspent {
+    pub txid: String,
+    pub address: String,
+    pub outindex: u32,
+    pub amount: Amount,
+    pub confirmations: u32,
+    pub generated: bool,
+    pub spendable: bool,
+}
+
 /// The state string of an async operation (`operations.rs::OperationState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -611,6 +624,25 @@ impl Client<'_> {
             diversifier_index.map(|i| json!(i)),
         ]);
         self.call_typed("z_getaddressforaccount", params).await
+    }
+
+    /// List indexed receipts for an explicit PQ mining receiver.
+    pub async fn z_list_unspent(
+        &self,
+        address: &str,
+        minconf: u32,
+        maxconf: u32,
+    ) -> Result<Vec<PqUnspent>, ClientError> {
+        self.call_typed(
+            "z_listunspent",
+            vec![
+                json!(minconf),
+                json!(maxconf),
+                json!(false),
+                json!([address]),
+            ],
+        )
+        .await
     }
 
     /// `getbalance ( "*" minconf )`: the spendable balance (an explicit `minconf` overrides

@@ -57,7 +57,9 @@ pub fn has_shielded_receiver(addr: &Address) -> bool {
 /// address `["sapling"]`.
 pub fn receiver_types_of(addr: &Address) -> Vec<&'static str> {
     let mut types = Vec::new();
-    if addr.can_receive_as(PoolType::Transparent) {
+    if matches!(addr, Address::Unified(ua) if ua.pq_transparent().is_some()) {
+        types.push("pq");
+    } else if addr.can_receive_as(PoolType::Transparent) {
         types.push("transparent");
     }
     if addr.can_receive_as(PoolType::SAPLING) {
