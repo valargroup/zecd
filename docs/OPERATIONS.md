@@ -311,7 +311,43 @@ before marking a payout as sent. The regtest covers node-built blocks and wallet
   default privacy policy. Both clients can use `z_shieldcoinbase` with its
   default policy.
 
-**Addresses.**
+**PQ transparent mining on Zakura after NU8**
+
+Use separate wallets for collecting rewards and paying workers. Back up both wallets.
+The collection wallet needs `[pools] transparent = true` and a trusted Zakura backend
+with the address index enabled. Looking up rewards discloses the mining address to
+that node. Each wallet uses account 0.
+
+1. In the collection wallet, call `z_getaddressforaccount` with
+   `[0, ["pq"], 0, "high-volume", true]`. The final `true` confirms you accept
+   that rewards to this reused address are publicly linked. The wallet saves
+   this consent for the address. Set Zakura's `[mining] miner_address` to the
+   returned `address`. This wallet reuses external key zero. The first call fixes
+   the mode. Omitting it on a new wallet selects `regular`.
+2. In the payout wallet, call `z_getaddressforaccount` with `[0, ["orchard"]]`.
+   Let the wallet choose an unused index because its default address may already
+   occupy index zero. Save the returned address and `diversifier_index`. The
+   address receives Ironwood notes after NU8.
+3. In the collection wallet, call `z_listunspent` with
+   `[100, 9999999, false, ["<mining-address>"]]`. This lookup accepts one explicit
+   PQ mining address. Check `generated` and `spendable` before sweeping.
+4. Call `z_shieldcoinbase` with `["<mining-address>", "<payout-address>", null, 20]`.
+   Poll `z_getoperationresult` with `[["<opid>"]]` and verify the transaction in
+   the payout wallet. Each sweep takes up to 20 mature coinbase outputs.
+   The legacy `*` selector does not include PQ rewards.
+
+Back up `keys.toml` again after enrollment. Record the key mode with the seed
+backup. After restoring the collection wallet from the seed,
+repeat step 1 with the original mode and check that the address matches before
+continuing. The seed alone cannot tell the wallet which mode was used.
+
+The [ZIP 274 signing budget](https://zips.z.cash/zip-0274) applies across all
+copies of the key. Use a single active signer. Count each signed input, including
+retries. Keep the usage record across restores and rotate before reaching
+2²⁸ signatures in high-volume mode or 2²¹ in regular mode. zecd does not
+coordinate this count across wallet copies.
+
+**Legacy addresses.**
 - The coinbase address: `getnewaddress "" "transparent"`. Set it as the node's
   `[mining] miner_address`.
 - The shielded payout address: `z_getaddressforaccount 0 ["orchard"]` (its `address` field).

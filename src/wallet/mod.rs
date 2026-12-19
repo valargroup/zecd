@@ -411,6 +411,33 @@ pub enum ShieldCoinbaseFrom {
     AnyTaddr,
     /// A single wallet-owned transparent address.
     Address(TransparentAddress),
+    /// The wallet's explicit ZIP 333 mining receiver.
+    Pq(String),
+}
+
+/// An unspent receipt whose transaction and receiver have been checked.
+pub struct PqReceipt {
+    pub address: String,
+    pub txid: TxId,
+    pub index: u32,
+    pub amount: u64,
+    pub confirmations: u32,
+    pub generated: bool,
+}
+
+impl PqReceipt {
+    pub fn mature_reward(&self) -> bool {
+        self.generated && self.confirmations >= zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS
+    }
+}
+
+pub enum CoinbaseProposal {
+    Legacy(Box<Proposal<StandardFeeRule, std::convert::Infallible>>),
+    Pq {
+        address: String,
+        destination: zcash_address::ZcashAddress,
+        inputs: Vec<(TxId, u32)>,
+    },
 }
 
 /// The synchronous half of `z_shieldcoinbase`: the built shielding proposal plus the pre-flight
@@ -422,7 +449,7 @@ pub enum ShieldCoinbaseFrom {
 pub struct ShieldCoinbasePlan {
     /// The shielding proposal (`propose_shielding_coinbase`: coinbase-only inputs, a single
     /// shielded payment of `input_total - fee`, **no change in any pool**).
-    pub proposal: Proposal<StandardFeeRule, std::convert::Infallible>,
+    pub proposal: CoinbaseProposal,
     pub shielding_utxos: u64,
     /// Zatoshis selected for shielding (input total, before the fee).
     pub shielding_value: u64,
@@ -522,6 +549,16 @@ pub struct MergePlan {
 
 /// Commands sent from RPC handlers to the per-wallet actor (the sole DB writer).
 pub enum WalletCommand {
+    PqMiningAddress {
+        profile: Option<zakura_pq_keys::PqProfile>,
+        allow_reuse: bool,
+        reply: oneshot::Sender<Result<String, RpcError>>,
+    },
+    PqReceipts {
+        address: Option<String>,
+        txid: Option<String>,
+        reply: oneshot::Sender<Result<Vec<PqReceipt>, RpcError>>,
+    },
     GetNewAddress {
         /// Which account to derive for. A fleet shard's database holds one account per view
         /// wallet it hosts, so the command names the one the request came in on; `None` means
@@ -618,7 +655,7 @@ pub enum WalletCommand {
     /// half, run under the operation's opid). Serializes with every other send on the actor, so
     /// the selected UTXOs can't be double-spent by a concurrent send.
     ExecuteShieldCoinbase {
-        proposal: Box<Proposal<StandardFeeRule, std::convert::Infallible>>,
+        proposal: CoinbaseProposal,
         reply: oneshot::Sender<Result<TxId, RpcError>>,
     },
     /// Build a `z_mergetoaddress` plan (selection + fee math, no proving) and return it with
@@ -843,6 +880,32 @@ impl WalletHandle {
         !self.cmd_tx.is_closed()
     }
 
+    pub async fn pq_mining_address(
+        &self,
+        profile: Option<zakura_pq_keys::PqProfile>,
+        allow_reuse: bool,
+    ) -> Result<String, RpcError> {
+        self.dispatch(|reply| WalletCommand::PqMiningAddress {
+            profile,
+            allow_reuse,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn pq_receipts(
+        &self,
+        address: Option<String>,
+        txid: Option<String>,
+    ) -> Result<Vec<PqReceipt>, RpcError> {
+        self.dispatch(|reply| WalletCommand::PqReceipts {
+            address,
+            txid,
+            reply,
+        })
+        .await
+    }
+
     async fn dispatch<T>(
         &self,
         make: impl FnOnce(oneshot::Sender<Result<T, RpcError>>) -> WalletCommand,
@@ -957,13 +1020,10 @@ impl WalletHandle {
     /// Prove, store, and broadcast a `z_shieldcoinbase` proposal (the async half).
     pub async fn execute_shield_coinbase(
         &self,
-        proposal: Proposal<StandardFeeRule, std::convert::Infallible>,
+        proposal: CoinbaseProposal,
     ) -> Result<TxId, RpcError> {
-        self.dispatch(|reply| WalletCommand::ExecuteShieldCoinbase {
-            proposal: Box::new(proposal),
-            reply,
-        })
-        .await
+        self.dispatch(|reply| WalletCommand::ExecuteShieldCoinbase { proposal, reply })
+            .await
     }
 
     /// Build a `z_mergetoaddress` plan + merging/remaining stats (the RPC's synchronous half).

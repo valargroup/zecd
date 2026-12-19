@@ -40,6 +40,15 @@ pub struct WalletStore {
     /// diverting deposits to a foreign account. `None` only for a `keys.toml` written before
     /// this field existed; the daemon backfills it trust-on-first-use.
     pinned_ufvk: Option<String>,
+    pub(super) pq_mining: Option<MiningReceiver>,
+}
+
+/// The issued external receiver at index zero. The record also captures the
+/// operator's consent to public linkage for this particular receiver.
+#[derive(Deserialize, Serialize, PartialEq)]
+pub(super) struct MiningReceiver {
+    pub address: String,
+    pub high_volume: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -55,6 +64,8 @@ struct StoreEncoding {
     /// pre-pin `keys.toml` round-trips unchanged until the daemon backfills it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ufvk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_mining: Option<MiningReceiver>,
 }
 
 impl WalletStore {
@@ -80,6 +91,7 @@ impl WalletStore {
             birthday: Some(u32::from(birthday)),
             encryption: None,
             ufvk: Some(ufvk.to_string()),
+            pq_mining: None,
         };
         write_keys_atomic(keys_path, &encoding, true)
     }
@@ -104,6 +116,7 @@ impl WalletStore {
             birthday: Some(u32::from(birthday)),
             encryption: Some(ENC_PASSPHRASE.to_string()),
             ufvk: Some(ufvk.to_string()),
+            pq_mining: None,
         };
         write_keys_atomic(keys_path, &encoding, true)
     }
@@ -125,6 +138,7 @@ impl WalletStore {
             seed_ciphertext: None,
             encrypted: false,
             pinned_ufvk: None,
+            pq_mining: None,
         }
     }
 
@@ -144,6 +158,7 @@ impl WalletStore {
             birthday: Some(u32::from(birthday)),
             encryption: None,
             ufvk: Some(ufvk.to_string()),
+            pq_mining: None,
         };
         write_keys_atomic(keys_path, &encoding, true)
     }
@@ -162,6 +177,24 @@ impl WalletStore {
             return Ok(());
         }
         encoding.ufvk = Some(ufvk.to_string());
+        write_keys_atomic(keys_path, &encoding, false)
+    }
+
+    /// Persist issuance before returning the address. Keep this alongside the seed
+    /// backup so rebuilding the scan database cannot reset the selected mode.
+    pub(super) fn record_mining_receiver(
+        keys_path: &Path,
+        receiver: MiningReceiver,
+    ) -> anyhow::Result<()> {
+        let mut encoding: StoreEncoding = toml::from_str(&std::fs::read_to_string(keys_path)?)?;
+        if let Some(saved) = encoding.pq_mining {
+            anyhow::ensure!(
+                saved == receiver,
+                "PQ receiver differs from the wallet backup"
+            );
+            return Ok(());
+        }
+        encoding.pq_mining = Some(receiver);
         write_keys_atomic(keys_path, &encoding, false)
     }
 
@@ -199,6 +232,7 @@ impl WalletStore {
             seed_ciphertext: encoding.mnemonic,
             encrypted,
             pinned_ufvk: encoding.ufvk,
+            pq_mining: encoding.pq_mining,
         })
     }
 

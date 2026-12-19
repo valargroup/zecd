@@ -89,6 +89,7 @@ pub const ALL_METHODS: &[&str] = &[
     // Wallet - async operations (zcashd-style)
     "z_sendmany",
     "z_shieldcoinbase",
+    "z_listunspent",
     "z_mergetoaddress",
     "z_getoperationstatus",
     "z_getoperationresult",
@@ -187,6 +188,7 @@ const MAX_POSITIONAL_ARGS: &[(&str, usize)] = &[
     // Wallet - async operations (zcashd-style)
     ("z_sendmany", 5),
     ("z_shieldcoinbase", 6),
+    ("z_listunspent", 4),
     ("z_mergetoaddress", 7),
     ("z_getoperationstatus", 1),
     ("z_getoperationresult", 1),
@@ -194,7 +196,7 @@ const MAX_POSITIONAL_ARGS: &[(&str, usize)] = &[
     ("z_validateaddress", 1),
     ("z_waitforoperation", 2),
     // Wallet - address derivation (zcashd-style)
-    ("z_getaddressforaccount", 3),
+    ("z_getaddressforaccount", 5),
     ("z_listunifiedreceivers", 1),
 ];
 
@@ -293,6 +295,7 @@ const METHOD_COINS: &[(&str, MethodCoins)] = &[
     // Wallet - async operations
     ("z_sendmany", MethodCoins::Only(ZCASH_ONLY)),
     ("z_shieldcoinbase", MethodCoins::Only(ZCASH_ONLY)),
+    ("z_listunspent", MethodCoins::Only(ZCASH_ONLY)),
     ("z_mergetoaddress", MethodCoins::Only(ZCASH_ONLY)),
     ("z_getoperationstatus", MethodCoins::Only(ZCASH_ONLY)),
     ("z_getoperationresult", MethodCoins::Only(ZCASH_ONLY)),
@@ -458,7 +461,7 @@ async fn dispatch_zecd(
 
         // Wallet - reads
         "getbalance" => blocking(|| wallet_methods::getbalance(state, wallet, req)),
-        "z_getbalance" => blocking(|| wallet_methods::z_getbalance(state, wallet, req)),
+        "z_getbalance" => wallet_methods::z_getbalance(state, wallet, req).await,
         "getbalances" => blocking(|| wallet_methods::getbalances(state, wallet)),
         "getunconfirmedbalance" => {
             blocking(|| wallet_methods::getunconfirmedbalance(state, wallet))
@@ -494,6 +497,7 @@ async fn dispatch_zecd(
         // Wallet - async operations (zcashd-style; the send itself runs on a background task)
         "z_sendmany" => blocking(|| wallet_methods::z_sendmany(state, wallet, req)),
         "z_shieldcoinbase" => wallet_methods::z_shieldcoinbase(state, wallet, req).await,
+        "z_listunspent" => wallet_methods::z_listunspent(state, wallet, req).await,
         "z_mergetoaddress" => wallet_methods::z_mergetoaddress(state, wallet, req).await,
         "z_getoperationstatus" => wallet_methods::z_getoperationstatus(state, wallet, req),
         "z_getoperationresult" => wallet_methods::z_getoperationresult(state, wallet, req),
@@ -624,7 +628,7 @@ mod tests {
             .iter()
             .filter(|(_, c)| *c != super::MethodCoins::All)
             .count();
-        assert_eq!(zcash_only, 12, "the Zcash-only surface is twelve methods");
+        assert_eq!(zcash_only, 13, "the Zcash-only surface is thirteen methods");
     }
 
     #[test]
