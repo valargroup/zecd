@@ -6417,7 +6417,7 @@ impl WalletActor {
                 // Extraction checks every signature but leaves the proof to the caller.
                 let tx = pczt
                     .finalize()
-                    .and_then(|pczt| pczt.extract(&[]))
+                    .and_then(|pczt| pczt.extract())
                     .map_err(v3_err)?;
                 let actions = tx
                     .ironwood_bundle()
@@ -10208,9 +10208,11 @@ mod tests {
                 UnifiedAddressRequest::unsafe_custom(Require, Require, Omit),
             )
             .unwrap();
-        let orchard_dest = Address::Unified(Box::new(
-            UnifiedAddress::from_receivers(ua.orchard().cloned(), None, None, None, None).unwrap(),
-        ));
+        let orchard_dest = Address::Unified(
+            UnifiedAddress::from_receivers(ua.orchard().cloned(), None, None, None, None)
+                .unwrap()
+                .into(),
+        );
         let sapling_dest = Address::Sapling(Box::new(ua.sapling().cloned().unwrap()));
 
         assert_eq!(
@@ -10571,9 +10573,11 @@ mod tests {
 
         // Three recipient shapes built from that one address's receivers.
         let sapling_only = Address::Sapling(Box::new(ua.sapling().cloned().unwrap()));
-        let orchard_only = Address::Unified(Box::new(
-            UnifiedAddress::from_receivers(ua.orchard().cloned(), None, None, None, None).unwrap(),
-        ));
+        let orchard_only = Address::Unified(
+            UnifiedAddress::from_receivers(ua.orchard().cloned(), None, None, None, None)
+                .unwrap()
+                .into(),
+        );
         let dual = Address::Unified(Box::new(ua.clone()));
 
         // A one-payment request paying `addr` 1 ZEC.

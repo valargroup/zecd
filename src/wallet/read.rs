@@ -852,9 +852,7 @@ fn raw_is_coinbase(raw: rusqlite::types::ValueRef<'_>) -> bool {
                 bytes,
                 zcash_protocol::consensus::BranchId::Sapling,
             )
-            .ok()
-            .and_then(|tx| tx.transparent_bundle().map(|bundle| bundle.is_coinbase()))
-            .unwrap_or(false)
+            .is_ok_and(|tx| tx.is_coinbase())
         }
         _ => false,
     }

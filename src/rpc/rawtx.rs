@@ -203,7 +203,7 @@ fn tx_json(
 
     let (vin, vout) = match tx.transparent_bundle() {
         Some(bundle) => {
-            let coinbase = bundle.is_coinbase();
+            let coinbase = tx.is_coinbase();
             (
                 bundle
                     .vin

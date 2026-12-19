@@ -226,6 +226,18 @@ pub fn regtest() -> ZNetwork {
             ),
         }
     }
+    // NU8, from `ZECD_REGTEST_NU8_HEIGHT`, on the same terms again: unset keeps the regtest chain
+    // at NU7 (or below), and a set height needs NU7 scheduled strictly below it.
+    let nu8 = regtest_height_from_env("ZECD_REGTEST_NU8_HEIGHT", "NU8");
+    if let Some(nu8) = nu8 {
+        match nu7 {
+            Some(nu7) if nu7 < nu8 => {}
+            _ => panic!(
+                "ZECD_REGTEST_NU8_HEIGHT ({nu8}) needs ZECD_REGTEST_NU7_HEIGHT set to a lower \
+                 height (got {nu7:?}): network upgrades activate in order"
+            ),
+        }
+    }
     ZNetwork::Regtest(LocalNetwork {
         overwinter: h,
         sapling: h,
@@ -238,8 +250,7 @@ pub fn regtest() -> ZNetwork {
         nu6_2: nu62,
         nu6_3: nu63,
         nu7,
-        // NU8 is not scheduled on regtest.
-        nu8: None,
+        nu8,
     })
 }
 
@@ -318,12 +329,34 @@ mod tests {
         }
     }
 
+    /// NU8 is scheduled on both public networks, after NU7. As with NU7, the height is what
+    /// moves `BranchId::for_height` to the NU8 branch id; a build without it would keep
+    /// committing to NU7 past activation. Both heights arrived with the `zakura-protocol`
+    /// 7.0.0 family (testnet first, in an alpha).
+    #[test]
+    fn nu8_is_scheduled_on_both_networks() {
+        for (net, height) in [(ZNetwork::Test, 4_726_000), (ZNetwork::Main, 3_685_000)] {
+            let nu8 = net
+                .activation_height(NetworkUpgrade::Nu8)
+                .expect("the pinned protocol schedules NU8");
+            assert_eq!(nu8, BlockHeight::from_u32(height), "{net:?}");
+            assert!(
+                net.activation_height(NetworkUpgrade::Nu7)
+                    .is_some_and(|nu7| nu7 < nu8),
+                "NU8 must activate after NU7 on {net:?}"
+            );
+            assert_eq!(BranchId::for_height(&net, nu8), BranchId::Nu8);
+            assert_eq!(u32::from(BranchId::Nu8), 0x42e1_3092);
+            assert_eq!(BranchId::for_height(&net, nu8 - 1), BranchId::Nu7);
+        }
+    }
+
     /// The reported protocol version follows the newest upgrade this build schedules: NU8 on
-    /// testnet (170200) and NU7 on mainnet (170190), the numbers ZIP 204 assigns.
+    /// both public networks, which ZIP 280 numbers differently (170200 testnet, 170210 mainnet).
     #[test]
     fn protocol_version_follows_the_newest_scheduled_upgrade() {
         assert_eq!(ZNetwork::Test.protocol_version(), 170_200);
-        assert_eq!(ZNetwork::Main.protocol_version(), 170_190);
+        assert_eq!(ZNetwork::Main.protocol_version(), 170_210);
 
         let h = |n| Some(BlockHeight::from_u32(n));
         let local = |nu6_3, nu7| {
@@ -354,10 +387,10 @@ mod tests {
     fn scheduled_upgrades_follow_the_network() {
         let main = scheduled_upgrades(&ZNetwork::Main);
         assert_eq!(main.first().map(|u| u.name), Some("Overwinter"));
-        let nu7 = main.last().expect("mainnet schedules upgrades");
-        assert_eq!(nu7.name, "NU7");
-        assert_eq!(nu7.branch_id, u32::from(BranchId::Nu7));
-        assert_eq!(nu7.activation_height, 3_543_405);
+        let nu8 = main.last().expect("mainnet schedules upgrades");
+        assert_eq!(nu8.name, "NU8");
+        assert_eq!(nu8.branch_id, u32::from(BranchId::Nu8));
+        assert_eq!(nu8.activation_height, 3_685_000);
         assert!(main
             .windows(2)
             .all(|w| w[0].activation_height <= w[1].activation_height));
