@@ -168,9 +168,9 @@ zcash_encoding = "0.5"
 # and the received-by-address read paths for wallets that opt into transparent support.
 # `pczt` exposes `create_pczt_from_proposal` / `extract_and_store_transaction_from_pczt`, the
 # build/prove/store seam that lets the proving step take a cached Orchard proving key.
-zakura-pq-keys = { version = "=0.2.0-rc.9", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "addedfcb59fa6951a2ea6b3b1f7f7a0d8e4286ab" }
-zcash_client_backend = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "addedfcb59fa6951a2ea6b3b1f7f7a0d8e4286ab", package = "zakura-client-backend", version = "0.2.0-rc.9", features = ["lightwalletd-tonic-tls-webpki-roots", "orchard", "transparent-inputs", "pczt"] }
-zcash_client_sqlite = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "addedfcb59fa6951a2ea6b3b1f7f7a0d8e4286ab", package = "zakura-client-sqlite", version = "0.2.0-rc.10", features = ["unstable", "orchard", "serde", "transparent-inputs"] }
+zakura-pq-keys = { version = "=0.2.0-rc.11" }
+zcash_client_backend = { package = "zakura-client-backend", version = "0.2.0-rc.11", features = ["lightwalletd-tonic-tls-webpki-roots", "orchard", "transparent-inputs", "pczt"] }
+zcash_client_sqlite = { package = "zakura-client-sqlite", version = "0.2.0-rc.11", features = ["unstable", "orchard", "serde", "transparent-inputs"] }
 zcash_keys = { package = "zakura-keys", version = "7.0.1-rc.3", features = ["unstable", "orchard"] }
 zcash_primitives = { package = "zakura-primitives", version = "7.0.1-rc.3" }
 zcash_proofs = { package = "zakura-proofs", version = "7.0.1-rc.3", features = ["bundled-prover"] }
@@ -189,7 +189,7 @@ nonempty = "0.11"
 # PCZT roles (Prover/Signer) for the cached-proving-key send path, and the v3 envelope that PQ
 # transparent payments are built in. The version tracks the
 # `zakura-client-backend` `pczt` feature's own pin.
-pczt = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "addedfcb59fa6951a2ea6b3b1f7f7a0d8e4286ab", package = "zakura-pczt", version = "0.2.0-rc.8", default-features = false, features = ["prover", "signer", "orchard", "sapling", "v3"] }
+pczt = { package = "zakura-pczt", version = "0.2.0-rc.8", default-features = false, features = ["prover", "signer", "orchard", "sapling", "v3"] }
 zip32 = "0.2"
 zip321 = { package = "zakura-zip321", version = "7.0.1-rc.3" }
 libc = "0.2.186"
