@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.12.0-rc3] - 2026-12-19
+
 ### Changed
 - Integrate upstream zecd 0.11.0-rc1 for NU8 on Mainnet (block 3,685,000)
   and Regtest. Use Zakura 1.10.0 or later or Zebra 8.0.0 or later. Back up
@@ -1541,6 +1543,7 @@ Zcash, backed entirely by librustzcash and running as a light client.
 ### Security
 - Pre-release audit hardening; refuse to start on mainnet with the placeholder RPC password; enforce a 12-character passphrase minimum.
 
+[0.12.0-rc3]: https://github.com/valargroup/zecd/compare/v0.12.0-rc2...v0.12.0-rc3
 [0.12.0-rc2]: https://github.com/valargroup/zecd/compare/v0.12.0-rc1...v0.12.0-rc2
 [0.12.0-rc1]: https://github.com/valargroup/zecd/compare/v0.11.0...v0.12.0-rc1
 [0.11.0]: https://github.com/valargroup/zecd/releases/tag/v0.11.0

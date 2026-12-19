@@ -4354,7 +4354,7 @@ dependencies = [
 
 [[package]]
 name = "zecd"
-version = "0.12.0-rc2"
+version = "0.12.0-rc3"
 dependencies = [
  "age",
  "anyhow",
