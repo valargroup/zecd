@@ -14,6 +14,8 @@ project adheres to [Semantic Versioning](https://semver.org).
   reopen a migrated wallet.
 
 ### Fixed
+- Recognize v7 coinbase payments to legacy transparent addresses so the wallet
+  keeps them out of the spendable balance until they mature at 100 confirmations.
 - `listtransactions`, `z_listtransactions` and `listsinceblock` no longer total the whole
   wallet history to return a page of it. On a 64,521-transaction wallet `listtransactions`
   took 80 seconds and about 4 GB of temporary files, and now takes a fifth of a second.
