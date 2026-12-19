@@ -125,7 +125,9 @@ pub fn reconcile_accounts(
             // (every member is imported from a UFVK), so this is defensive only.
             continue;
         };
-        let encoded = ufvk.encode(&network)?;
+        let encoded = ufvk
+            .encode(&network)
+            .context("encoding a shard account's viewing key")?;
         if let Some(name) = account.name() {
             by_name.insert(name.to_string(), encoded.clone());
         }

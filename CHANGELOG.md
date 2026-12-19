@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+- Integrate upstream zecd 0.11.0-rc1 for NU8 on Mainnet (block 3,685,000)
+  and Regtest. Use Zakura 1.10.0 or later or Zebra 8.0.0 or later. Back up
+  the wallet directory before upgrading from 0.10.0. That version cannot
+  reopen a migrated wallet.
+
 ### Fixed
 - `listtransactions`, `z_listtransactions` and `listsinceblock` no longer total the whole
   wallet history to return a page of it. On a 64,521-transaction wallet `listtransactions`
