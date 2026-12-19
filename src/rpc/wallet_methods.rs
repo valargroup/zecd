@@ -433,18 +433,23 @@ pub(crate) fn parse_receiver_tokens(
     Ok(ReceiverRequest::Shielded(set))
 }
 
-/// `z_getaddressforaccount account ( ["receiver_type", ...] diversifier_index )` - derive a
-/// Unified Address for the wallet's account, in zcashd's syntax.
+/// `z_getaddressforaccount account ( receiver_types diversifier_index mode allow_reuse )`
+/// derives an address for the wallet's account.
 ///
-/// zecd differs from zcashd in two deliberate ways:
+/// For PQ mining, pass `["pq"]` alone with index zero and transparent receiving enabled.
+/// Only this receiver accepts a mode (`regular` by default or `high-volume`) and reuse
+/// consent. The first call requires explicit consent to public linkage. On seed recovery,
+/// supply the original mode again to recover the same receiver.
+///
+/// Other receiver types follow these rules:
 /// - **One account per wallet:** `account` must be `0` (the wallet's only account). A different
 ///   in-range account is `-4`; an out-of-range value is `-8`. Select a different wallet via the
 ///   `/wallet/<name>` path instead.
 /// - **One receiver kind per call:** the valid `receiver_type`s are this wallet's enabled
 ///   shielded pools (`sapling`/`orchard`) or - on a wallet with `[pools] transparent = true` -
 ///   `p2pkh` **alone**, which derives the *bare* `t1...`/`tm...` address at the requested index
-///   (ZIP-316 forbids a transparent-only UA, and zecd never mixes a transparent receiver into a
-///   UA it hands out). Mixing `p2pkh` with a shielded pool is `-8`, as are `p2sh` (zecd derives
+///   (a legacy P2PKH receiver cannot be the only receiver in a UA).
+///   Mixing `p2pkh` with a shielded pool is `-8`, as are `p2sh` (zecd derives
 ///   no script addresses), a pool the wallet has not enabled, and any unknown token.
 ///
 /// `receiver_types` empty/omitted uses the wallet's configured default (its `default_receivers`,

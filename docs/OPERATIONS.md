@@ -324,8 +324,10 @@ that node. Each wallet uses account 0.
    this consent for the address. Set Zakura's `[mining] miner_address` to the
    returned `address`. This wallet reuses external key zero. The first call fixes
    the mode. Omitting it on a new wallet selects `regular`.
-2. In the payout wallet, call `z_getaddressforaccount` with `[0, ["orchard"], 0]`.
-   The returned address receives Ironwood notes after NU8.
+2. In the payout wallet, call `z_getaddressforaccount` with `[0, ["orchard"]]`.
+   Let the wallet choose an unused index because its default address may already
+   occupy index zero. Save the returned address and `diversifier_index`. The
+   address receives Ironwood notes after NU8.
 3. In the collection wallet, call `z_listunspent` with
    `[100, 9999999, false, ["<mining-address>"]]`. This lookup accepts one explicit
    PQ mining address. Check `generated` and `spendable` before sweeping.

@@ -15,6 +15,19 @@ async fn synced(wallet: &Zecd, node: &Zebrad) {
 }
 
 async fn mining_address(wallet: &Zecd) -> Value {
+    for invalid in [
+        json!([1, ["pq"], 0, "regular", true]),
+        json!([0, ["pq"], 1, "regular", true]),
+        json!([0, ["pq"], 0, "unknown", true]),
+        json!([0, ["pq"], 0, "regular", "true"]),
+        json!([0, ["pq"], 0, "regular", false]),
+        json!([0, ["orchard"], 0, "regular", true]),
+    ] {
+        assert!(wallet
+            .call("z_getaddressforaccount", invalid)
+            .await
+            .is_err());
+    }
     let warning = wallet
         .call(
             "z_getaddressforaccount",
@@ -29,6 +42,8 @@ async fn mining_address(wallet: &Zecd) -> Value {
         .await
         .expect("provision high-volume key");
     assert_eq!(result["receiver_types"], json!(["pq"]));
+    assert_eq!(result["account"], 0);
+    assert_eq!(result["diversifier_index"], 0);
     assert_eq!(
         result["address"],
         wallet
@@ -118,10 +133,32 @@ async fn restored_pool_shields_mature_pq_coinbase() {
     let payout = Zecd::start(&ZecdConfig::new(node.rpc_port, pick_port().unwrap()))
         .await
         .unwrap();
-    let dest = payout
-        .call("getnewaddress", json!(["", "orchard"]))
+    assert!(
+        payout
+            .call(
+                "z_getaddressforaccount",
+                json!([0, ["pq"], 0, "high-volume", true])
+            )
+            .await
+            .is_err(),
+        "the payout wallet has transparent receiving disabled"
+    );
+    let payout_receiver = payout
+        .call("z_getaddressforaccount", json!([0, ["orchard"]]))
         .await
         .unwrap();
+    assert_eq!(payout_receiver["receiver_types"], json!(["orchard"]));
+    assert_eq!(
+        payout
+            .call(
+                "z_getaddressforaccount",
+                json!([0, ["orchard"], payout_receiver["diversifier_index"]]),
+            )
+            .await
+            .unwrap(),
+        payout_receiver
+    );
+    let dest = &payout_receiver["address"];
     let params = json!([pq, dest, null, 1]);
     let refused = original
         .call("z_shieldcoinbase", params.clone())
@@ -138,6 +175,31 @@ async fn restored_pool_shields_mature_pq_coinbase() {
     restore.transparent = true;
     restore.restore_mnemonic = Some(phrase);
     restore.birthday = Some(3);
+    // A fresh restore without a mode choice must use regular mode, even if
+    // this seed was previously used by a high-volume mining wallet.
+    {
+        let regular = Zecd::start(&restore).await.unwrap();
+        synced(&regular, &node).await;
+        let default_address = regular
+            .call("z_getaddressforaccount", json!([0, ["pq"], 0, null, true]))
+            .await
+            .unwrap();
+        assert_ne!(default_address["address"], pq);
+        let explicit = regular
+            .call("z_getaddressforaccount", json!([0, ["pq"], 0, "regular"]))
+            .await
+            .unwrap();
+        assert_eq!(default_address, explicit);
+        assert!(regular
+            .call(
+                "z_getaddressforaccount",
+                json!([0, ["pq"], 0, "high-volume", true])
+            )
+            .await
+            .is_err());
+        eprintln!("seed restore defaults to regular and derives a distinct receiver");
+    }
+    restore.rpc_port = pick_port().unwrap();
     let mut wallet = Zecd::start(&restore).await.unwrap();
     synced(&wallet, &node).await;
     assert_eq!(mining_address(&wallet).await, pq);
@@ -146,6 +208,13 @@ async fn restored_pool_shields_mature_pq_coinbase() {
     wallet.restart_wiping_data_db().await.unwrap();
     synced(&wallet, &node).await;
     let recovered = receipts(&wallet, &pq).await;
+    assert_eq!(
+        wallet
+            .call("z_listunspent", json!([100, 9_999_999, false, [pq]]))
+            .await
+            .unwrap(),
+        recovered
+    );
     assert_eq!(recovered[0]["txid"], immature[0]["txid"]);
     assert_eq!(recovered[0]["confirmations"], 100);
     assert_eq!(recovered[0]["spendable"], true);
