@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.12.0-rc4] - 2026-12-19
+
+### Added
+- Mining pools can use `z_getaddressforaccount` to generate a PQ transparent
+  receiver on Zakura after NU8. Regular mode is the default. Back up the
+  selected mode with the seed to recover the same address.
+- Look up rewards with `z_listunspent` and shield mature coinbase outputs
+  to an Ironwood payout wallet with `z_shieldcoinbase`. See the
+  [mining instructions](https://github.com/valargroup/zecd/blob/v0.12.0-rc4/docs/OPERATIONS.md) for the required address index,
+  reuse consent and signing limits.
+
 ## [0.12.0-rc3] - 2026-12-19
 
 ### Changed
@@ -1543,6 +1554,7 @@ Zcash, backed entirely by librustzcash and running as a light client.
 ### Security
 - Pre-release audit hardening; refuse to start on mainnet with the placeholder RPC password; enforce a 12-character passphrase minimum.
 
+[0.12.0-rc4]: https://github.com/valargroup/zecd/compare/v0.12.0-rc3...v0.12.0-rc4
 [0.12.0-rc3]: https://github.com/valargroup/zecd/compare/v0.12.0-rc2...v0.12.0-rc3
 [0.12.0-rc2]: https://github.com/valargroup/zecd/compare/v0.12.0-rc1...v0.12.0-rc2
 [0.12.0-rc1]: https://github.com/valargroup/zecd/compare/v0.11.0...v0.12.0-rc1
