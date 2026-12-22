@@ -4,12 +4,13 @@
 //! Zallet produces): Bitcoin Core's core fields (`hex`, `txid`, `size`, `version`,
 //! `locktime`, `vin`, `vout`, `blockhash`, `confirmations`, `time`, `blocktime`) plus the
 //! additive Zcash fields (`authdigest`, `overwintered`, `versiongroupid`, `expiryheight`,
-//! `valueBalance`, `vShieldedSpend`/`vShieldedOutput`, `orchard`), and without the
-//! segwit-only fields (`hash`/`vsize`/`weight`), which have no Zcash equivalent.
+//! `valueBalance`, `vShieldedSpend`/`vShieldedOutput`, `orchard`, `pqvin`/`pqvout`), and
+//! without the segwit-only fields (`hash`/`vsize`/`weight`), which have no Zcash equivalent.
 
 use serde_json::{json, Map, Value};
 
 use zcash_keys::encoding::AddressCodec;
+use zcash_primitives::transaction::v7::{pq_output_index, PqTxIn, PqTxOut};
 use zcash_primitives::transaction::Transaction;
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zcash_protocol::TxId;
@@ -220,8 +221,26 @@ fn tx_json(
         }
         None => (Vec::new(), Vec::new()),
     };
+    let legacy_outputs = vout.len();
     obj.insert("vin".into(), Value::Array(vin));
     obj.insert("vout".into(), Value::Array(vout));
+    // Post-quantum inputs and outputs (v7) are listed apart from the legacy ones, in the shape
+    // zcashd and Zakura use. Like theirs, each key is absent when it would be empty.
+    if let Some(pq) = tx.pq_parts() {
+        if !pq.inputs().is_empty() {
+            let inputs = pq.inputs().iter().map(pq_vin_json).collect();
+            obj.insert("pqvin".into(), Value::Array(inputs));
+        }
+        if !pq.outputs().is_empty() {
+            let outputs = pq
+                .outputs()
+                .iter()
+                .enumerate()
+                .map(|(j, out)| pq_vout_json(out, pq_output_index(legacy_outputs, j)))
+                .collect();
+            obj.insert("pqvout".into(), Value::Array(outputs));
+        }
+    }
 
     if let Some(bundle) = tx.sapling_bundle() {
         let vb = i64::from(*bundle.value_balance());
@@ -326,6 +345,34 @@ fn vout_json(
         "valueSat": value,
         "n": n,
         "scriptPubKey": Value::Object(spk),
+    })
+}
+
+/// A PQ input. It has no `asm`: every PQ signature is over the 520-byte push limit that the
+/// asm rendering enforces.
+fn pq_vin_json(txin: &PqTxIn<zcash_transparent::bundle::Authorized>) -> Value {
+    json!({
+        "txid": TxId::from_bytes(*txin.prevout().hash()).to_string(),
+        "vout": txin.prevout().n(),
+        "scriptSig": { "hex": hex::encode(&txin.script_sig().0.0) },
+        "sequence": txin.sequence(),
+    })
+}
+
+/// A PQ output. `n` is its index in the transaction, counted on from the legacy outputs.
+fn pq_vout_json(out: &PqTxOut, n: Option<u32>) -> Value {
+    let value = u64::from(out.value());
+    let parameter_set = match out.parameters() {
+        zcash_transparent::pq::ParameterSet::Bonsai => "bonsai",
+    };
+    json!({
+        "value": zats_to_value(value),
+        "valueZat": value,
+        "n": n,
+        "parameterSet": parameter_set,
+        "format": out.format(),
+        "scheme": out.scheme(),
+        "commitment": hex::encode(out.commitment()),
     })
 }
 
@@ -560,6 +607,74 @@ mod tests {
             ironwood, &obj["orchard"],
             "the ironwood section has the orchard shape"
         );
+    }
+
+    /// A v7 transaction lists its PQ inputs and outputs apart from the legacy ones, and numbers
+    /// the PQ outputs after them. A transaction with neither has neither key.
+    #[test]
+    fn v7_tx_json_has_pq_inputs_and_outputs() {
+        use zcash_primitives::transaction::v7::{PqParts, V7Fields};
+        use zcash_primitives::transaction::{Authorized, TransactionData};
+        use zcash_protocol::value::Zatoshis;
+        use zcash_transparent::{address::Script, bundle::OutPoint, pq::ParameterSet};
+
+        let legacy = Transaction::read(&hex::decode(V1_TX_HEX).unwrap()[..], BranchId::Sprout)
+            .unwrap()
+            .transparent_bundle()
+            .cloned();
+        let decode = |pq| {
+            let tx = TransactionData::<Authorized>::from_parts_v7_with_pq(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(4_800_000),
+                legacy.clone(),
+                None,
+                None,
+                None,
+                V7Fields::default(),
+                pq,
+            )
+            .expect("valid v7 parts")
+            .freeze()
+            .expect("a v7 transaction freezes");
+            tx_json(&ZNetwork::Test, &tx, 0)
+        };
+
+        let mut prevout = [0u8; 32];
+        prevout[0] = 0xab;
+        let obj = decode(Some(PqParts::from_parts(
+            vec![PqTxIn::from_parts(
+                OutPoint::new(prevout, 1),
+                Script(zcash_script::script::Code(vec![0x51, 0x52])),
+                0xffff_fffe,
+            )],
+            vec![PqTxOut::new(
+                Zatoshis::const_from_u64(125_000_000),
+                ParameterSet::Bonsai,
+                [0x20; 32],
+            )],
+        )));
+        assert_eq!(obj["version"], json!(7));
+        assert_eq!(
+            obj["pqvin"],
+            json!([{
+                "txid": format!("{}ab", "00".repeat(31)),
+                "vout": 1,
+                "scriptSig": { "hex": "5152" },
+                "sequence": 0xffff_fffe_u32,
+            }])
+        );
+        assert_eq!(obj["vout"].as_array().unwrap().len(), 1);
+        let out = &obj["pqvout"][0];
+        assert_eq!(out["value"].to_string(), "1.25000000");
+        assert_eq!(out["valueZat"], json!(125_000_000));
+        assert_eq!(out["n"], json!(1), "follows the one legacy output");
+        assert_eq!(out["parameterSet"], json!("bonsai"));
+        assert_eq!((&out["format"], &out["scheme"]), (&json!(0), &json!(1)));
+        assert_eq!(out["commitment"], json!("20".repeat(32)));
+
+        let obj = decode(None);
+        assert!(obj.get("pqvin").is_none() && obj.get("pqvout").is_none());
     }
 
     #[test]
