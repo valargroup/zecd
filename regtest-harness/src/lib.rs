@@ -146,6 +146,16 @@ impl RegtestNode {
         }
     }
 
+    /// The largest transaction, in bytes, this node accepts into its mempool under the harness's
+    /// config. Zebra's is ZIP 273's standard size, a constant with no config key; zakura's is
+    /// whatever [`mempool_policy_section`] sets.
+    pub fn max_mempool_tx_bytes(self) -> u64 {
+        match self {
+            RegtestNode::Zebra => 320_000,
+            RegtestNode::Zakura => MAX_BLOCK_BYTES,
+        }
+    }
+
     /// A short human label (`zebra` / `zakura`) for skip messages and diagnostics.
     pub fn label(self) -> &'static str {
         match self {
@@ -710,20 +720,18 @@ enable_cookie_auth = false
 /// The node-local mempool policy this regtest chain needs, as a `zebrad.toml` section (empty for
 /// zebra).
 ///
-/// zakura caps an individual mempool transaction at 250 000 bytes by default
-/// (`[mempool] max_transaction_bytes`) - a relay policy of its own, with no consensus force and
-/// no counterpart in zebra, which has no such key at all. A 200-input Orchard merge, which is
-/// exactly what `regtest_mergetoaddress_default_shielded_limit` builds to pin zcashd's default
-/// `shielded_limit`, serializes to ~634 KB, so on the zakura leg the node refused a transaction
-/// zecd had built correctly and the test read it as a wallet failure (every extended run since
-/// the zakura leg was promoted to the full test list).
+/// Both nodes refuse a mempool transaction over ZIP 273's 320 000 bytes by default, a relay
+/// policy with no consensus force. Zakura's is a setting (`[mempool] max_transaction_bytes`);
+/// zebra's, from 8.0.0, is a constant. A 200-input Orchard merge, which
+/// `regtest_mergetoaddress_default_shielded_limit` builds to pin zcashd's default
+/// `shielded_limit`, serializes to ~634 KB.
 ///
-/// Raising the policy to the consensus block limit lets the regtest node relay anything the
-/// wallet can legally build, which is what the suite is here to exercise - the same reason it
-/// disables proof-of-work. It hides nothing an operator would meet by default: zecd's own
-/// `[spend] orchard_action_limit` (default 50) binds long before 250 KB, and only a config that
-/// lifts that cap - as the merge e2e deliberately does - can build a transaction a stock zakura
-/// node would decline to relay.
+/// Raising zakura's policy to the consensus block limit lets that node relay anything the wallet
+/// can legally build, so it is the leg that covers those transactions. A test that builds one has
+/// to ask [`RegtestNode::max_mempool_tx_bytes`] first and stay under it on zebra. This hides
+/// nothing an operator would meet by default: zecd's own `[spend] orchard_action_limit` (50) and
+/// `max_tx_bytes` (250 000) both bind first, and only a config that lifts them, as these tests
+/// deliberately do, can build a transaction a stock node declines.
 ///
 /// Written for zakura only. Zebra's mempool config is `deny_unknown_fields`, so an unknown key
 /// there is a startup failure, not an ignored line.

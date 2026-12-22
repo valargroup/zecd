@@ -954,9 +954,10 @@ pub struct SpendConfig {
     /// other: an Orchard-family action costs ~3.2 KB, so the shipped action cap of 50 sits
     /// comfortably inside a 250 KB ceiling, while a post-NU6.3 send carrying both an Orchard
     /// and an Ironwood bundle pays two proofs and reaches the ceiling sooner than its action
-    /// count suggests. Raise it only if every node between this wallet and a miner raises its
-    /// own policy to match - relay is hop by hop, so a locally raised limit gets a transaction
-    /// into one mempool and no further.
+    /// count suggests. Do not raise it past [`MAX_STANDARD_TX_BYTES`] unless every node between
+    /// this wallet and a miner raises its own policy to match - relay is hop by hop, so a locally
+    /// raised limit gets a transaction into one mempool and no further, and zebra's limit cannot
+    /// be raised at all.
     pub max_tx_bytes: usize,
     /// Prove sends through the PCZT roles with the Orchard proving keys warmed in the background
     /// at startup (and their prepared commitment tables armed), instead of the fused
@@ -1244,19 +1245,26 @@ pub const DEFAULT_ORCHARD_ACTION_LIMIT: usize = 50;
 
 /// Default `[spend] max_tx_bytes`: the largest transaction a send may build, in bytes.
 ///
-/// 250 000, which is zakura's `[mempool] max_transaction_bytes` default
-/// (`DEFAULT_MAX_TRANSACTION_BYTES`, in its `crates/zakurad/src/components/mempool/config.rs`):
-/// the per-transaction ceiling a stock node applies before it will relay one. Matching it is
-/// the point, since a wallet that builds past what nodes forward has spent its proving time on
-/// a transaction that never reaches a miner.
+/// 250 000, which was zakura's `[mempool] max_transaction_bytes` default before ZIP 273 and sits
+/// under the [`MAX_STANDARD_TX_BYTES`] that current zebra and zakura apply. Staying under what a
+/// stock node relays is the point, since a wallet that builds past it has spent its proving time
+/// on a transaction that never reaches a miner.
 ///
 /// It is a *policy* number rather than a consensus one, so it can move; but it cannot be
 /// treated as a local setting. Relay is hop by hop, so what bounds a transaction in practice is
 /// the default every unconfigured peer applies, not whatever the operator's own node is set to.
-/// Zebra and zcashd have no equivalent per-transaction cap - zcashd dropped its standard-size
-/// limit for shielded transactions - so on a network of those this ceiling costs a wallet only
-/// the consolidation rounds it would have taken anyway.
 pub const DEFAULT_MAX_TX_BYTES: usize = 250_000;
+
+/// The largest transaction, in bytes, that is standard under [ZIP 273]'s relay policy, whether or
+/// not it has post-quantum inputs.
+///
+/// Zebra enforces it from 8.0.0 as a constant with no setting to raise it
+/// (`MAX_STANDARD_TX_SIZE`, in its `zebra-consensus/src/transaction/check.rs`). Zakura uses it as
+/// the default of its `[mempool] max_transaction_bytes`. So a `[spend] max_tx_bytes` above this
+/// lets zecd prove transactions that the network drops; `zecd config check` warns about one.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273#relay-policy
+pub const MAX_STANDARD_TX_BYTES: usize = 320_000;
 
 /// Default change-splitting target, matching zcash-devtool's send defaults.
 pub const DEFAULT_TARGET_NOTE_COUNT: usize = 4;

@@ -540,18 +540,20 @@ privacy_policy = "AllowRevealedRecipients"
 orchard_action_limit = 50
 # Largest transaction, in bytes, that a send may build (0 disables the ceiling). This is a
 # *relay* bound, not a consensus one, and it is the binding one: consensus only asks that a
-# transaction fit in a 2 MB block, while a node refuses to forward a much smaller one - zakura's
-# default mempool policy is exactly the 250000 below. Past it a transaction is not rejected so
-# much as never mined, after the wallet has paid for its proof, so the ceiling is applied when
-# the transaction is planned rather than when it is broadcast.
+# transaction fit in a 2 MB block, while nodes refuse to forward one over 320000 bytes (ZIP 273;
+# zakura releases before that policy stopped at the 250000 below). Past it a transaction is never
+# mined, after the wallet has paid for its proof, so the ceiling is applied when the transaction
+# is planned rather than when it is broadcast.
 #
 # It bounds bytes where orchard_action_limit bounds actions, and neither implies the other: an
 # Orchard-family action costs about 3.2 KB, so the 50-action cap above sits comfortably inside
 # this, while a post-NU6.3 send carrying both an Orchard and an Ironwood bundle pays for two
-# proofs and reaches the ceiling sooner than its action count suggests. Raise it only if every
-# node between this wallet and a miner raises its own policy to match: relay is hop by hop, so
-# a larger transaction gets into one mempool and no further. `zecd config check` warns when
-# these two settings disagree about which will bind first.
+# proofs and reaches the ceiling sooner than its action count suggests. Do not go past 320000, or
+# disable the ceiling, unless every node between this wallet and a miner accepts the larger size:
+# relay is hop by hop, so a larger transaction gets into one mempool and no further, and zebra has
+# no setting that raises its limit. With the ceiling off, a z_mergetoaddress of 200 notes builds
+# about 634000 bytes. `zecd config check` warns about both, and when these two settings disagree
+# about which will bind first.
 max_tx_bytes = 250000
 # Change splitting. A send divides its change into up to target_note_count notes, so that the
 # next send has confirmed inputs to draw on without waiting for the previous one; change is only

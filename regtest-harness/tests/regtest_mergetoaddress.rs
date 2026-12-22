@@ -65,6 +65,12 @@ const N_FANOUT_ZATS: u64 = 500_000; // 0.005 ZEC
 /// 1 stops exercising the limited path at all.
 const NOTE_MERGE_LIMIT: usize = 8;
 
+/// zecd's shipped `[spend] max_tx_bytes`.
+const SHIPPED_MAX_TX_BYTES: u64 = 250_000;
+
+/// The measured size of a merge of 200 Ironwood notes into one.
+const MERGE_200_NOTES_BYTES: u64 = 634_056;
+
 /// Mine past the untrusted confirmations depth (ZIP-315 default 10) and wait for zecd to scan
 /// it: the fan-out lands on the wallet's own *external* addresses, which the confirmations
 /// policy treats as third-party receives, and `z_mergetoaddress` has no `minconf` argument
@@ -139,9 +145,10 @@ async fn merge_stack(zebrad_bin: &std::path::Path) -> (Zebrad, Funder, Zecd, Opt
     cfg.orchard_action_limit = Some(0);
     // And the transaction-size ceiling, for the same reason: these tests measure
     // `shielded_limit`, and zcashd's 200-note default builds a ~634 KB transaction - larger
-    // than any node relays, which is exactly what `[spend] max_tx_bytes` refuses by default.
-    // Disabling it here keeps the assertion on the limit under test; the node's own relay
-    // policy is raised to match on the zakura leg (see `mempool_policy_section`).
+    // than a stock node relays, which is exactly what `[spend] max_tx_bytes` refuses by default.
+    // Disabling it here keeps the assertion on the limit under test. A test that goes on to merge
+    // that many notes has to put it back on zebra, whose own limit cannot be raised (see
+    // `RegtestNode::max_mempool_tx_bytes`).
     cfg.max_tx_bytes = Some(0);
     let zecd_lwd = attach_backend(&mut cfg, zebrad.rpc_port)
         .await
@@ -712,24 +719,20 @@ async fn regtest_mergetoaddress_consolidates_a_fragmented_wallet() {
 
 /// The >200-notes case, and the size ceiling that binds before it.
 ///
-/// A defaults call against a 225-note wallet reports exactly `mergingNotes: 200` (zcashd's
-/// default `shielded_limit` binding on the manual selection path), and the follow-up drains
-/// the rest. Before that, a deliberately small `[spend] max_tx_bytes` proves the other half of
+/// Where the node accepts a 200-note transaction (zakura, whose limit the harness raises), a
+/// defaults call against a 225-note wallet reports exactly `mergingNotes: 200` (zcashd's default
+/// `shielded_limit` binding on the manual selection path), and the follow-up drains the rest. On
+/// zebra, which refuses anything over 320 KB, the same call runs under zecd's shipped size
+/// ceiling: it must merge fewer notes, be accepted by the node, and converge over more rounds.
+/// Before either, a deliberately small `[spend] max_tx_bytes` proves the other half of
 /// the same behaviour: a merge over the size ceiling **truncates** its selection rather than
 /// failing, which is what lets a fragmented wallet consolidate at all under the shipped
-/// default (about 78 notes fit in 250000, so the byte cap is what a real deployment meets
-/// first, not `shielded_limit`).
+/// default (about 76 notes fit in 250000, so with the action cap lifted the byte cap is what
+/// binds first, not `shielded_limit`).
 ///
 /// ~200 actions of proving on both the fan-out and the merge sides puts this well past the PR
 /// tier's envelope, so it runs on the extended tier (`ZECD_REGTEST_EXTENDED=1`: weekly
 /// schedule + workflow dispatch), like the other heavy e2es.
-///
-/// The 200-input merge serializes to ~634 KB, which a stock zakura node will not relay (its
-/// `[mempool] max_transaction_bytes` defaults to 250 KB - a node-local policy zebra does not
-/// have). The harness raises that ceiling to the consensus block limit on the zakura leg, and
-/// `merge_stack` disables zecd's own, so what the 200 asserts stays the *selection* limit; see
-/// `mempool_policy_section` in the harness for why that hides nothing a default zecd
-/// deployment would meet.
 #[tokio::test]
 async fn regtest_mergetoaddress_default_shielded_limit() {
     if !extended_enabled() {
@@ -777,7 +780,7 @@ async fn regtest_mergetoaddress_default_shielded_limit() {
     // nothing, so an over-large one is an error; a merge exists to be called repeatedly and
     // already reports what it left behind, so the size ceiling is just another limit to select
     // under. Under the shipped 250000 the byte cap is what binds first on a wallet like this
-    // one - about 78 notes against a `shielded_limit` of 200 - so without truncation a default
+    // one - about 76 notes against a `shielded_limit` of 200 - so without truncation a default
     // deployment could not consolidate a fragmented wallet at all.
     //
     // Set the ceiling small enough that the cap is unmistakably *it* rather than any note
@@ -815,44 +818,57 @@ async fn regtest_mergetoaddress_default_shielded_limit() {
     );
     phase(&format!("size-capped merge done ({capped} notes)"));
 
-    zecd.edit_config(|toml| toml.replace("max_tx_bytes = 20000", "max_tx_bytes = 0"))
-        .expect("restore the size ceiling");
+    // Now a defaults call. The 200 notes of zcashd's default `shielded_limit` build ~634 KB, so
+    // only a node that takes a transaction that large can show that limit binding; on any other,
+    // run under the ceiling zecd ships with, as a real deployment does.
+    let takes_200_notes = RegtestNode::from_env().max_mempool_tx_bytes() > MERGE_200_NOTES_BYTES;
+    let ceiling = if takes_200_notes {
+        0
+    } else {
+        SHIPPED_MAX_TX_BYTES
+    };
+    zecd.edit_config(|toml| {
+        toml.replace("max_tx_bytes = 20000", &format!("max_tx_bytes = {ceiling}"))
+    })
+    .expect("restore the size ceiling");
     zecd.reload_config().expect("SIGHUP the daemon again");
 
-    // Defaults, with only the note limit left to bind: 200 against `remaining` eligible.
-    let resp = zecd
-        .call("z_mergetoaddress", json!([["ANY_ORCHARD"], own_ua]))
-        .await
-        .expect("default-limit note merge");
-    assert_eq!(
-        resp["mergingNotes"],
-        json!(200),
-        "zcashd's default shielded_limit is 200: {resp}"
-    );
-    assert_eq!(
-        resp["remainingNotes"].as_u64(),
-        Some(remaining - 200),
-        "{resp}"
-    );
-    let opid = resp["opid"].as_str().expect("opid").to_string();
-    await_op(&zecd, &opid, "default-limit note merge").await;
-    confirm_untrusted(&zebrad, &zecd).await;
-    phase("200-note merge done");
-
-    // The follow-up drains the remainder plus the first round's output: one note left.
-    let resp = zecd
-        .call("z_mergetoaddress", json!([["ANY_ORCHARD"], own_ua]))
-        .await
-        .expect("drain merge");
-    assert_eq!(
-        resp["mergingNotes"].as_u64(),
-        Some(remaining - 200 + 1),
-        "{resp}"
-    );
-    assert_eq!(resp["remainingNotes"], json!(0), "{resp}");
-    let opid = resp["opid"].as_str().expect("opid").to_string();
-    await_op(&zecd, &opid, "drain merge").await;
-    confirm_untrusted(&zebrad, &zecd).await;
+    // Repeat the call until one note is left, each round picking up what the last one reported as
+    // remaining plus the note it made.
+    let mut eligible = remaining;
+    let mut round = 0;
+    while eligible > 1 {
+        round += 1;
+        let what = format!("default-limit note merge, round {round}");
+        let resp = zecd
+            .call("z_mergetoaddress", json!([["ANY_ORCHARD"], own_ua]))
+            .await
+            .expect(&what);
+        let merging = resp["mergingNotes"].as_u64().expect("mergingNotes");
+        if round == 1 && takes_200_notes {
+            assert_eq!(
+                merging, 200,
+                "zcashd's default shielded_limit is 200: {resp}"
+            );
+        } else if round == 1 {
+            assert!(
+                (20..200).contains(&merging),
+                "the shipped size ceiling should have bound before shielded_limit: {resp}"
+            );
+        }
+        assert!(merging > 1, "a merge must make progress: {resp}");
+        assert_eq!(
+            resp["remainingNotes"].as_u64(),
+            Some(eligible - merging),
+            "{resp}"
+        );
+        // Success here means the node accepted the transaction.
+        let opid = resp["opid"].as_str().expect("opid").to_string();
+        await_op(&zecd, &opid, &what).await;
+        confirm_untrusted(&zebrad, &zecd).await;
+        eligible = eligible - merging + 1;
+        phase(&format!("{what}: {merging} notes merged, {eligible} left"));
+    }
     let (_, z_end) = unspent_counts(&zecd).await;
     assert_eq!(z_end, 1, "225 notes converged to one");
     phase("converged to 1 note");
