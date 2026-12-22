@@ -7659,22 +7659,8 @@ impl WalletActor {
                 }
 
                 let limit = shielded_limit.unwrap_or(usize::MAX);
-                // What the transaction costs before any input is selected, so the byte caps
-                // below are solved for the inputs alone.
-                let merge_dest_shape = tx_size::TxShape {
-                    // A transparent payout (z->t) adds an output; a shielded destination
-                    // shares an action with one of the spends and adds nothing.
-                    transparent_outputs: usize::from(dest_transparent.is_some()),
-                    // One spare Orchard-family bundle. A post-NU6.3 selection that draws
-                    // legacy Orchard V2 notes into an Ironwood output splits into *two*
-                    // bundles, and the second one's fixed fields and proof constant are not in
-                    // the per-action term the caps below solve against. A whole extra action
-                    // covers that constant with room over: it costs the selection one note,
-                    // where under-counting costs it the refusal this truncation exists to
-                    // avoid.
-                    orchard_actions: 1,
-                    ..Default::default()
-                };
+                let merge_dest_shape =
+                    tx_size::merge_shape_before_inputs(dest_transparent.is_some());
                 // The Orchard-family action cap: one payment output at most, so the family's
                 // proposal actions = max(spends, 1) = spends; `enforce_orchard_action_limit`
                 // runs on the built proposal as a backstop.
@@ -9169,8 +9155,10 @@ fn enforce_max_tx_bytes<FeeRuleT, NoteRef>(
                  z_mergetoaddress ([\"ANY_ORCHARD\"], your own address, repeatedly until \
                  remainingNotes is 0), which spends fewer, larger notes. Or raise [spend] \
                  max_tx_bytes (0 disables the ceiling) and send SIGHUP to reload it without \
-                 restarting - but only if every node between this wallet and a miner accepts \
-                 the larger size."
+                 restarting - but nodes refuse a transaction over {} bytes by default, so go \
+                 past that only if every node between this wallet and a miner accepts the \
+                 larger size.",
+                crate::config::MAX_STANDARD_TX_BYTES
             )));
         }
     }

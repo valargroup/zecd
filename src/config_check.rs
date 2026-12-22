@@ -190,6 +190,24 @@ fn check_spend(config: &AppConfig, findings: &mut Vec<Finding>) {
              node between this wallet and a miner accepts the larger size"
         )));
     }
+    // A ceiling past the standard size protects nothing: the wallet proves the transaction and
+    // the node then refuses it. `z_mergetoaddress` is where an operator meets this, because it
+    // selects as many notes as the limits allow.
+    let standard = crate::config::MAX_STANDARD_TX_BYTES;
+    if ceiling == 0 || ceiling > standard {
+        let setting = match ceiling {
+            0 => "= 0 disables the transaction size ceiling".to_string(),
+            n => format!("= {n} is above the {standard} bytes nodes relay by default"),
+        };
+        findings.push(Finding::warning(format!(
+            "[spend] max_tx_bytes {setting}. zebra 8.0.0 and later refuses any transaction over \
+             {standard} bytes and has no setting to raise that, and zakura refuses one unless \
+             its [mempool] max_transaction_bytes is raised. A larger send, or a \
+             z_mergetoaddress of many notes, is proved in full and then rejected. Set it to \
+             {standard} or less (the default is {})",
+            crate::config::DEFAULT_MAX_TX_BYTES
+        )));
+    }
     // The drain only runs for as long as the *supervisor* lets the process live after its stop
     // signal, and every common supervisor's default is at or below 90s: systemd's
     // `DefaultTimeoutStopSec` is 90, Kubernetes' `terminationGracePeriodSeconds` 30, and
@@ -1202,6 +1220,31 @@ mod tests {
             "{:?}",
             inspect(&config)
         );
+    }
+
+    /// A size ceiling that is disabled, or set past what nodes relay, is warned about: the wallet
+    /// would prove transactions that every stock node then refuses. The default and the relay
+    /// limit itself are not.
+    #[test]
+    fn a_size_ceiling_past_what_nodes_relay_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let warned = |spend: &str| {
+            let config = resolve(
+                &format!(
+                    "network = \"test\"\ndatadir = {:?}\n[rpc]\nuser = \"u\"\npassword = \"p\"\n\
+                     [spend]\n{spend}\n",
+                    dir.path()
+                ),
+                dir.path(),
+            );
+            warnings(&inspect(&config))
+                .iter()
+                .any(|w| w.contains("has no setting to raise that"))
+        };
+        assert!(!warned(""), "the default is relayable");
+        assert!(!warned("max_tx_bytes = 320000"));
+        assert!(warned("max_tx_bytes = 320001"));
+        assert!(warned("max_tx_bytes = 0"));
     }
 
     /// A bare password on a non-loopback bind crosses the network in the clear (zecd is

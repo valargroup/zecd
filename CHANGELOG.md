@@ -7,6 +7,13 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+- `zecd config check` warns when `[spend] max_tx_bytes` is `0` or above 320,000. Zebra 8.0.0 and
+  later refuses any larger transaction and has no setting to raise that, and Zakura refuses one by
+  default. With the ceiling off, a `z_mergetoaddress` of 200 notes builds about 634,000 bytes,
+  which is proved in full and then rejected. The default of 250,000 already cuts a merge to a size
+  nodes accept, so wallets on default settings are not affected.
+
 ## [0.12.0-rc5] - 2026-12-22
 
 ### Fixed

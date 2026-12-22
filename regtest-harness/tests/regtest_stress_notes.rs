@@ -197,7 +197,13 @@ async fn regtest_stress_many_notes() {
     // serializes in full and zecd rejects with -3 "Invalid amount" - the failure this replaced,
     // and one that depends on the balance the build loop happens to land on. Integer zatoshis
     // through `zec_str` can only ever render 8 places.
-    let sweep_zats = balance * 7 / 10;
+    //
+    // Bound the inputs to what the node accepts, too: this test turns zecd's own size ceiling off,
+    // and zebra refuses a transaction over 320 KB with no setting to raise that. A note costs
+    // ~3.2 KB to spend; the rest of `BYTES_PER_INPUT` covers the notes that pay the fee.
+    const BYTES_PER_INPUT: u64 = 3_600;
+    let max_inputs = RegtestNode::from_env().max_mempool_tx_bytes() / BYTES_PER_INPUT;
+    let sweep_zats = (balance * 7 / 10).min(max_inputs * PER_NOTE_ZAT);
     assert!(
         sweep_zats > 0,
         "wallet has no balance to sweep: {balance} zatoshis"

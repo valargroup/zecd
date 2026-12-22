@@ -8,8 +8,8 @@
 //! **Nothing below the wallet does this.** The Zakura wallet fork carries no proposal size gate
 //! (upstream's `Proposal::check_transaction_size` is not in this line), and consensus only
 //! bounds a transaction by the block it must fit in - 2 MB, which is far past what any node
-//! relays. What actually stops a transaction is node-local relay policy, and that is a fifth of
-//! the block limit; see `config::DEFAULT_MAX_TX_BYTES`.
+//! relays. What actually stops a transaction is node-local relay policy, and that is under a sixth
+//! of the block limit; see `config::MAX_STANDARD_TX_BYTES`.
 //!
 //! # The estimate is an upper bound, and is checked against reality
 //!
@@ -227,6 +227,23 @@ pub fn max_orchard_family_actions(max_bytes: usize) -> usize {
 /// `ironwood_actions` is ignored). A merge pays for its destination output before its inputs.
 pub fn max_orchard_family_actions_alongside(max_bytes: usize, alongside: TxShape) -> usize {
     largest_fitting(max_bytes, alongside, |shape, n| shape.ironwood_actions = n)
+}
+
+/// What a note merge costs before any input is selected, so [`max_orchard_family_actions_alongside`]
+/// and [`max_sapling_spends`] can be solved for the inputs alone.
+pub fn merge_shape_before_inputs(transparent_destination: bool) -> TxShape {
+    TxShape {
+        // A transparent payout (z->t) adds an output; a shielded destination shares an action
+        // with one of the spends and adds nothing.
+        transparent_outputs: usize::from(transparent_destination),
+        // One spare Orchard-family bundle. A post-NU6.3 selection that draws legacy Orchard V2
+        // notes into an Ironwood output splits into *two* bundles, and the second one's fixed
+        // fields and proof constant are not in the per-action term the caps solve against. A
+        // whole extra action covers that constant with room over: it costs the selection one
+        // note, where under-counting costs it the refusal this truncation exists to avoid.
+        orchard_actions: 1,
+        ..TxShape::default()
+    }
 }
 
 /// The largest number of Sapling spends that fit in `max_bytes`, alongside the rest of the
@@ -547,6 +564,45 @@ mod tests {
             fit < DEFAULT_SHIELDED_LIMIT,
             "the size ceiling should bind first, but {fit} notes fit"
         );
+    }
+
+    /// A merge of zcashd's default 200 notes, cut to the shipped ceiling, stays within what nodes
+    /// relay however its notes divide between the two Orchard-family pools. Uncut it does not,
+    /// which is what a disabled ceiling builds.
+    #[test]
+    fn a_default_merge_stays_within_what_nodes_relay() {
+        use crate::config::{DEFAULT_MAX_TX_BYTES, MAX_STANDARD_TX_BYTES};
+        const DEFAULT_SHIELDED_LIMIT: usize = 200;
+        const { assert!(DEFAULT_MAX_TX_BYTES <= MAX_STANDARD_TX_BYTES) };
+
+        for transparent_destination in [false, true] {
+            let notes = DEFAULT_SHIELDED_LIMIT.min(max_orchard_family_actions_alongside(
+                DEFAULT_MAX_TX_BYTES,
+                merge_shape_before_inputs(transparent_destination),
+            ));
+            assert!(notes > 1, "a merge must be able to make progress");
+            for orchard_spends in 0..=notes {
+                let bytes = estimate_bytes(TxShape {
+                    orchard_actions: orchard_spends,
+                    // The destination output needs an action of its own when no Ironwood spend
+                    // is there to share one with it.
+                    ironwood_actions: (notes - orchard_spends)
+                        .max(usize::from(!transparent_destination)),
+                    transparent_outputs: usize::from(transparent_destination),
+                    ..TxShape::default()
+                });
+                assert!(
+                    bytes <= DEFAULT_MAX_TX_BYTES,
+                    "{orchard_spends} of {notes} notes from Orchard: {bytes} bytes"
+                );
+            }
+        }
+
+        let uncut = estimate_bytes(TxShape {
+            ironwood_actions: DEFAULT_SHIELDED_LIMIT,
+            ..TxShape::default()
+        });
+        assert!(uncut > MAX_STANDARD_TX_BYTES, "{uncut}");
     }
 
     #[test]
