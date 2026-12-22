@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.12.0-rc5] - 2026-12-22
+
 ### Fixed
 - Verbose `getrawtransaction` lists a v7 transaction's PQ inputs in `pqvin` and its PQ
   outputs in `pqvout`, as zcashd-compat and Zakura do. Both were missing, so a tool that
@@ -1559,6 +1561,7 @@ Zcash, backed entirely by librustzcash and running as a light client.
 ### Security
 - Pre-release audit hardening; refuse to start on mainnet with the placeholder RPC password; enforce a 12-character passphrase minimum.
 
+[0.12.0-rc5]: https://github.com/valargroup/zecd/compare/v0.12.0-rc4...v0.12.0-rc5
 [0.12.0-rc4]: https://github.com/valargroup/zecd/compare/v0.12.0-rc3...v0.12.0-rc4
 [0.12.0-rc3]: https://github.com/valargroup/zecd/compare/v0.12.0-rc2...v0.12.0-rc3
 [0.12.0-rc2]: https://github.com/valargroup/zecd/compare/v0.12.0-rc1...v0.12.0-rc2
