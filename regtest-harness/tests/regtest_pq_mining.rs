@@ -265,6 +265,23 @@ async fn restored_pool_shields_mature_pq_coinbase() {
     assert_eq!(tx["pqvin"][0]["txid"], recovered[0]["txid"]);
     assert_eq!(tx["vout"], json!([]));
     assert!(tx["pqvout"].is_null() || tx["pqvout"] == json!([]));
+    // zecd must describe the sweep's PQ inputs, and the reward's PQ output, as the node does.
+    // The node also names how each input is authorized, which zecd leaves out.
+    let mut node_inputs = tx["pqvin"].clone();
+    for input in node_inputs.as_array_mut().unwrap() {
+        input.as_object_mut().unwrap().remove("sighashVariant");
+    }
+    let decoded = wallet
+        .call("getrawtransaction", json!([id, 1]))
+        .await
+        .unwrap();
+    assert_eq!(decoded["pqvin"], node_inputs);
+    assert!(decoded.get("pqvout").is_none());
+    let reward = json!([recovered[0]["txid"], 1]);
+    let from_node = node.rpc("getrawtransaction", reward.clone()).await.unwrap();
+    let from_wallet = wallet.call("getrawtransaction", reward).await.unwrap();
+    assert_eq!(from_wallet["pqvout"], from_node["pqvout"]);
+    assert!(from_wallet.get("pqvin").is_none());
     assert_eq!(receipts(&wallet, &pq).await, json!([]));
     // The shielded anchor for minconf=1 becomes spendable on the next block.
     node.generate_blocks(1).await.unwrap();

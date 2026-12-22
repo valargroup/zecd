@@ -7,6 +7,11 @@ project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+- Verbose `getrawtransaction` lists a v7 transaction's PQ inputs in `pqvin` and its PQ
+  outputs in `pqvout`, as zcashd-compat and Zakura do. Both were missing, so a tool that
+  checks a sweep of PQ mining rewards saw a transaction with no inputs.
+
 ## [0.12.0-rc4] - 2026-12-19
 
 ### Added
